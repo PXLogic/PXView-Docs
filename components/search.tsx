@@ -1,4 +1,5 @@
 'use client';
+import { sitePath } from '@/lib/base-path';
 import {
   SearchDialog,
   SearchDialogClose,
@@ -17,6 +18,7 @@ export default function DefaultSearchDialog(props: SharedProps) {
   const { locale } = useI18n(); // (optional) for i18n
   const search = useStaticSearch({
     locale,
+    from: sitePath("/api/search"),
   });
 
   return (

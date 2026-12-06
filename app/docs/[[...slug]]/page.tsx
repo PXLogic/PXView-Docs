@@ -1,3 +1,4 @@
+import { sitePath } from '@/lib/base-path';
 import { source } from '@/lib/source';
 import {
   DocsBody,
@@ -19,7 +20,7 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
   if (!page) notFound();
 
   const MDX = page.data.body;
-  const markdownUrl = `/llms.mdx${page.url}.md`;
+  const markdownUrl = sitePath(`/llms.mdx${page.url}.md`);
 
   return (
     <DocsPage toc={page.data.toc} full={page.data.full}>

@@ -1,4 +1,5 @@
 'use client';
+import { sitePath } from '@/lib/base-path';
 
 import { useMemo, useState } from 'react';
 import catalog from '@/public/decoder-catalog.json';
@@ -54,6 +55,6 @@ export function DecoderExplorer(){
         </div>
       </section>:<div className="rounded-xl border border-fd-border p-6 text-sm text-fd-muted-foreground">请调整搜索关键词或筛选条件。</div>}
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fd-muted-foreground"><span>公开源码与解码引擎元数据快照 · 离线查询</span><a href="/decoder-catalog.json" download className={button}>下载完整 JSON</a></div>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fd-muted-foreground"><span>公开源码与解码引擎元数据快照 · 离线查询</span><a href={sitePath("/decoder-catalog.json")} download className={button}>下载完整 JSON</a></div>
   </div>;
 }

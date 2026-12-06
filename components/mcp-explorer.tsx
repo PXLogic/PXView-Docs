@@ -1,4 +1,5 @@
 'use client';
+import { sitePath } from '@/lib/base-path';
 
 import { useMemo, useState } from 'react';
 import schema from '@/public/mcp-schema.json';
@@ -93,6 +94,6 @@ export function McpExplorer(){
         </div>
       </section>:<div className="rounded-xl border border-fd-border p-6 text-sm text-fd-muted-foreground">请调整搜索关键词或分类。</div>}
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fd-muted-foreground"><span>默认端点：{schema.defaultEndpoint}</span><a href="/mcp-schema.json" download="mcp-schema.json" className="rounded-md border border-fd-border px-3 py-2 text-fd-foreground hover:bg-fd-accent">下载完整 JSON</a></div>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fd-muted-foreground"><span>默认端点：{schema.defaultEndpoint}</span><a href={sitePath("/mcp-schema.json")} download="mcp-schema.json" className="rounded-md border border-fd-border px-3 py-2 text-fd-foreground hover:bg-fd-accent">下载完整 JSON</a></div>
   </div>;
 }
