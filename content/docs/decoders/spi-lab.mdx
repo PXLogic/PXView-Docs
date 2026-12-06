@@ -1,0 +1,275 @@
+---
+title: SPI 解码实战
+description: 理解片选、CPOL、CPHA、位序及字节边界。
+---
+
+import { SpiModeLesson } from '@/components/protocol-learning';
+
+import { ByteLesson } from '@/components/decoder-learning';
+
+SPI 是同步串行接口。时钟决定采样位置，片选决定一帧的边界。先实现 CLK、MOSI、低有效 CS 的 8 位教学解码器，再扩展到真实设备。
+
+[下载完整 SPI 教学模块](/spi_lesson.zip) · [下载测试波形生成脚本](/protocol_lesson_test.py)
+
+## 1. 从 Mode 0 开始
+
+CPOL=0 表示时钟空闲为低；CPHA=0 表示在第一个边沿采样。Mode 0 因此在上升沿读取数据，发送端通常在下降沿切换数据。
+
+<ByteLesson />
+
+<SpiModeLesson />
+
+## 2. 推导四种模式
+
+| 模式 | CPOL | CPHA | 第一个边沿 | 采样边沿 |
+| --- | --- | --- | --- | --- |
+| 0 | 0 | 0 | 上升 | 上升 |
+| 1 | 0 | 1 | 上升 | 下降 |
+| 2 | 1 | 0 | 下降 | 下降 |
+| 3 | 1 | 1 | 下降 | 上升 |
+
+CPHA=0 使用前沿，CPHA=1 使用后沿。可以用一个表达式选择采样边沿：
+
+```python
+edge = 'r' if self.options['cpol'] == self.options['cpha'] else 'f'
+```
+
+## 3. 片选与状态重置
+
+定义必需通道 CLK、MOSI、CS，索引分别为 0、1、2。先读取初始电平：
+
+```python
+clk, mosi, cs = self.wait({})
+self.active = cs == 0
+```
+
+同时等待片选变化和选中时的时钟采样边沿：
+
+```python
+clk, mosi, cs = self.wait([{2: 'e'}, {0: edge, 2: 'l'}])
+if self.matched & 1:
+    if cs:
+        if self.count:
+            self.put(self.ss, self.samplenum, self.out,
+                     [1, ['Partial byte']])
+        self.active = False
+    else:
+        self.active = True
+    self.count = self.value = 0
+    continue
+```
+
+片选变化优先处理。释放片选时若还不足八位，报告残缺字节。教学模块从采集起点已选中时开始读取，但真实协议可能需要等到下一次明确的片选边界才能重新同步。
+
+## 4. 组装数据
+
+```python
+if self.count == 0:
+    self.ss = self.samplenum
+if self.options['bitorder'] == 'msb':
+    self.value = (self.value << 1) | mosi
+else:
+    self.value |= mosi << self.count
+self.count += 1
+if self.count == 8:
+    self.put(self.ss, self.samplenum, self.out,
+             [0, [f'0x{self.value:02X}']])
+    self.count = self.value = 0
+```
+
+记录第一位采样号，最后一位到达后输出字节。对于 0x96，MSB first 的位序是 10010110，LSB first 是 01101001。
+
+## 5. 验证四种模式
+
+测试脚本为每种 CPOL/CPHA 和位序组合生成独立输入。CPHA=1 的数据在前沿切换，后沿保持稳定；CPHA=0 则在前沿之前稳定。
+
+按[协议实战测试](/docs/decoders/protocol-tests)执行八个 spi_lesson 案例。四种模式 × 两种位序均输出 0x96，八项测试通过。
+
+## 6. 扩展为实际 SPI
+
+增加 MISO、可选 CS、有效极性、可配置字长以及结构化协议输出。双向数据应同时采样但分别组装。下层 SPI 输出可供 SPI Flash 等上层器件协议消费。
+
+参阅 libsigrokdecode/decoders/spi/pd.py、c_decoders/spi_c.c 和[多层协议堆叠](/docs/decoders/stacking)。
+
+## 完整源码
+
+<details>
+<summary>展开 pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'spi_lesson'
+    name = 'SPI lesson'
+    longname = 'SPI lesson'
+    desc = 'Educational SPI lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'clk', 'name': 'CLK', 'desc': 'CLK'}, {'id': 'mosi', 'name': 'MOSI', 'desc': 'MOSI'}, {'id': 'cs', 'name': 'CS', 'desc': 'CS'})
+    options = ({'id': 'cpol', 'desc': 'Clock polarity', 'default': 0, 'values': (0, 1)}, {'id': 'cpha', 'desc': 'Clock phase', 'default': 0, 'values': (0, 1)}, {'id': 'bitorder', 'desc': 'Bit order', 'default': 'msb', 'values': ('msb', 'lsb')})
+    annotations = (('data', 'Data'), ('error', 'Error'))
+    annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.active = False
+        self.count = 0
+        self.value = 0
+        self.ss = 0
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        edge = 'r' if self.options['cpol'] == self.options['cpha'] else 'f'
+        clk, mosi, cs = self.wait({})
+        self.active = cs == 0
+        while True:
+            clk, mosi, cs = self.wait([{2: 'e'}, {0: edge, 2: 'l'}])
+            if self.matched & 1:
+                if cs:
+                    if self.count:
+                        self.put(self.ss, self.samplenum, self.out, [1, ['Partial byte']])
+                    self.active = False
+                else:
+                    self.active = True
+                self.count = self.value = 0
+                continue
+            if not self.active:
+                continue
+            if self.count == 0:
+                self.ss = self.samplenum
+            if self.options['bitorder'] == 'msb':
+                self.value = (self.value << 1) | mosi
+            else:
+                self.value |= mosi << self.count
+            self.count += 1
+            if self.count == 8:
+                self.put(self.ss, self.samplenum, self.out, [0, [f'0x{self.value:02X}']])
+                self.count = self.value = 0
+```
+
+</details>
+
+## 原生 C 实现
+
+[下载完整 C 源码](/spi_lesson_c.c)。使用相同的通道、协议配置和注释类别，按 [C 解码器快速入门](/docs/decoders/c-decoder) 编译，或使用 [协议实战测试](/docs/decoders/protocol-tests) 的独立构建命令。
+
+<details>
+<summary>展开完整 C 源码</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"clk", "CLK", "CLK", 0, SRD_CHANNEL_SCLK, NULL},
+    {"mosi", "MOSI", "MOSI", 1, SRD_CHANNEL_SDATA, NULL},
+    {"cs", "CS", "CS", 2, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", row_0, 1},
+    {"error", "Error", row_1, 1}
+};
+static struct srd_decoder_option options[] = {
+    {"cpol", NULL, "Clock polarity", NULL, NULL},
+    {"cpha", NULL, "Clock phase", NULL, NULL},
+    {"bitorder", NULL, "Bit order", NULL, NULL},
+};
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "spi_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int rising = c_opt_int(di, "cpol", 0) == c_opt_int(di, "cpha", 0);
+    int msb = strcmp(c_opt_str(di, "bitorder", "msb"), "msb") == 0;
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK) return;
+    int active = c_pin(di, 2) == 0, count = 0;
+    unsigned value = 0;
+    uint64_t ss = 0;
+    while (1) {
+        int ret = rising ?
+            c_wait(di, CW_E(2), CW_OR, CW_R(0), CW_L(2), CW_END) :
+            c_wait(di, CW_E(2), CW_OR, CW_F(0), CW_L(2), CW_END);
+        if (ret != SRD_OK) return;
+        if (di_matched(di) & 1) {
+            if (c_pin(di, 2)) {
+                if (count) c_put(di, ss, di_samplenum(di), s->out, 1, "Partial byte");
+                active = 0;
+            } else active = 1;
+            count = value = 0;
+            continue;
+        }
+        if (!active) continue;
+        if (!count) ss = di_samplenum(di);
+        unsigned bit = c_pin(di, 1);
+        if (msb) value = (value << 1) | bit;
+        else value |= bit << count;
+        if (++count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", value);
+            c_put(di, ss, di_samplenum(di), s->out, 0, text);
+            count = value = 0;
+        }
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "spi_lesson_c", .name = "SPI lesson (C)", .longname = "SPI lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 3,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 2,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .options = options, .num_options = 3,
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+    if (!options[0].def) {
+        options[0].def = g_variant_new_int64(0);
+        options[1].def = g_variant_new_int64(0);
+        options[2].def = g_variant_new_string("msb");
+    }
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

@@ -1,0 +1,34 @@
+---
+title: "完整解码器示例"
+description: "从最小脉宽测量示例理解 Python 和 C 的完整结构"
+---
+
+下面实现一个教学协议 pulse_demo：在上升沿到下降沿之间测量高电平持续的采样点数。它不是现有产品协议，也不替代 PWM 解码器。
+
+## Python 版本
+
+阅读 [Python 解码器开发](/docs/decoders/python-decoder)，或下载 [完整 Python 模块](/pulse_demo_python.zip)。
+
+## C 版本
+
+完整原生 C 实现、逐步解释、构建和测试请参见 [C 解码器快速入门](/docs/decoders/c-decoder)。也可直接下载 [C 源码](/pulse_demo_c.c) 与 [测试脚本](/pulse_demo_test.py)。
+
+## 协议实战
+
+| 协议 | 教程 | 完整 Python 模块 |
+| --- | --- | --- |
+| UART | [UART 实战](/docs/decoders/uart-lab) | [ZIP](/uart_lesson.zip) |
+| SPI | [SPI 实战](/docs/decoders/spi-lab) | [ZIP](/spi_lesson.zip) |
+| I²C | [I²C 实战](/docs/decoders/i2c-lab) | [ZIP](/i2c_lesson.zip) |
+
+[测试生成脚本](/protocol_lesson_test.py) · [运行测试](/docs/decoders/protocol-tests)
+
+原生 C 教学源码：[UART](/uart_lesson_c.c) · [SPI](/spi_lesson_c.c) · [I²C](/i2c_lesson_c.c)。
+
+## 双层协议堆叠
+
+[完整教程](/docs/decoders/stacking) · [Python 双层模块](/stack_lesson_python.zip) · [C 下层源码](/stack_byte_c.c) · [C 上层源码](/stack_word_c.c) · [测试脚本](/stack_lesson_test.py)
+
+## 从规范实现带校验的帧协议
+
+[完整开发教程](/docs/decoders/from-spec) · [Python 模块](/spec_lesson_python.zip) · [C 源码](/spec_lesson_c.c) · [测试脚本](/spec_lesson_test.py)

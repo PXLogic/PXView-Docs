@@ -1,0 +1,78 @@
+---
+title: "解码器测试与验证"
+description: "构造波形并比较 C 和 Python 解码结果"
+---
+
+## 测试工具
+
+源码仓库 libsigrokdecode/tests/ 下的测试系统包含 generate_testdata.py、run_all_tests.py、协议合成器及 decoder_test 测试驱动。
+
+## 生成数据
+
+从源码仓库根目录运行：
+
+```bash
+python libsigrokdecode/tests/generate_testdata.py
+```
+
+默认跳过已有测试数据。不要随意使用覆盖选项，以免丢失手工构造的案例。
+
+测试场景通常包含 config.json 和 input.bin，分别记录通道、采样率等配置以及位打包的逻辑数据。
+
+## 单个解码器验证
+
+```bash
+cd libsigrokdecode/tests
+python run_all_tests.py --decoder spi_c
+```
+
+同一输入分别运行 C 与 Python 解码器，比较注释类别、文本、采样区间等。测试工具需要按当前版本的构建配置启用 BUILD_DECODER_TEST；实际可执行文件路径以当前构建产物为准。
+
+## 边界测试
+
+- 正常帧、连续帧、采集开始和结束处的不完整帧。
+- 不同位序、速率、通道映射及可选参数。
+- 错误校验、噪声、无输入及异常长度。
+- 堆叠解码器的协议字段与采样区间。
+
+参考：doc/c-decoder-testing.md。
+
+## PWM 手工测试基准
+
+使用 1 MHz 采样率构造一个完整的 active-high 周期，边沿依次位于采样号 100、125、200；预期占空比 25%，周期 100 µs。再测试反相极性、多个连续周期以及末尾截断。不要将缺少结束边沿的片段当作完整周期。
+
+```bash
+cd libsigrokdecode/tests
+python run_all_tests.py --decoder pwm_c --jobs 1
+```
+
+--decoder 指定解码器，--jobs 指定并行任务数。运行前需准备对应的测试数据目录。
+
+排查差异时，先检查采样率、通道映射和极性，再检查注释类、时间范围、文本格式和数值。若两种实现一致但均偏离规范，应修正预期或实现，而不是仅追求一致。
+
+## 手工生成位打包数据
+
+以下脚本在新建的空目录内运行，生成独立测试数据，不覆盖仓库中的测试案例。每通道按 LSB-first 存储，每通道字节数为 (sample_count + 7) // 8。
+
+```python
+import json
+from pathlib import Path
+
+n = 256
+data = bytearray((n + 7) // 8)
+for i in range(100, 125):
+    data[i // 8] |= 1 << (i % 8)
+for i in range(200, 225):
+    data[i // 8] |= 1 << (i % 8)
+Path("input.bin").write_bytes(data)
+Path("config.json").write_text(json.dumps({
+    "decoder": "pwm_c", "samplerate": 1000000,
+    "num_channels": 1, "sample_count": n,
+    "channels": {"data": 0},
+    "options": {"polarity": "active-high"}
+}), encoding="utf-8")
+```
+
+第一完整周期预期 25% 和 100 µs。最后一个脉冲没有下一个上升沿，因此不能报告第二个完整周期。测试程序支持 -d、-t、-f、--generate-only、--python；C_DECODERS_PATH 和 PY_DECODERS_PATH 可明确指定插件目录。
+
+当前测试运行器按起始采样号及注释类分组，结束采样号容差为 2，并允许某些单位数值的相对差异不超过 1%。因此通过测试不代表所有字段逐字节相同，协议输出和二进制数据需要单独验证。

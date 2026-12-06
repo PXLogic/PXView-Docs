@@ -1,0 +1,137 @@
+---
+title: 采样点与时间
+description: 理解采样率、采样号、时间范围与分块输入。
+---
+
+import { PulseLesson } from '@/components/decoder-learning';
+
+## 采样点不是时间
+
+采集器以固定采样率读取信号。1 MHz 表示每秒一百万个采样点，两个相邻采样点相隔 1 µs。
+
+起始采样号 ss=100、结束采样号 es=125 时，宽度为 25 个采样间隔，即 25 µs。计算公式：时间（秒）= (es - ss) / samplerate。
+
+<PulseLesson />
+
+## 绝对采样号
+
+Python 使用 self.samplenum，C 使用 di_samplenum(di)。它们表示相对于采集起点的采样位置。引擎可能把输入拆成多个块送入解码器，因此不要在每个块起点把协议计数或绝对坐标清零。
+
+## 采样率不足会怎样
+
+如果脉冲短于采样间隔，可能完全没有采到。异步通信的位中心也可能偏离预期采样点。增加采样率有助于观察短脉冲，但无法补回已经丢失的信号。
+
+## 练习
+
+10 MHz 采样率下，从 1200 到 1250 的脉宽为 5 µs。试着写出换算表达式，再进入[数字信号与边沿](/docs/decoders/edges)。
+
+
+## 实例一：获取采样率
+
+采样率由采集会话提供。Python 通过 metadata 接收，C 可以直接查询。下面的 Python 片段属于 Decoder 类，C 片段位于 decode 回调中。
+
+### Python
+
+```python
+def reset(self):
+    self.samplerate = None
+
+def metadata(self, key, value):
+    if key == srd.SRD_CONF_SAMPLERATE:
+        self.samplerate = value
+
+def samples_to_us(self, count):
+    if not self.samplerate:
+        raise ValueError('Samplerate required')
+    return count * 1e6 / self.samplerate
+```
+
+### C
+
+```c
+uint64_t rate = c_samplerate(di);
+if (rate == 0)
+    return;
+
+uint64_t count = 25;
+double us = (double)count * 1e6 / rate;
+```
+
+当 rate 为 1000000 时，两者均得到 25.0 µs。C 中应先转为 double，再进行除法，避免整数除法截断。
+
+## 实例二：测量高电平宽度
+
+以下循环假设已映射通道 0，并在 start 中注册注释输出。
+
+### Python
+
+```python
+while True:
+    self.wait({0: 'r'})
+    ss = self.samplenum
+    self.wait({0: 'f'})
+    es = self.samplenum
+    width = es - ss
+    self.put(ss, es, self.out_ann,
+             [0, [f'{width} samples']])
+```
+
+### C
+
+```c
+while (1) {
+    if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+        return;
+    uint64_t ss = di_samplenum(di);
+
+    if (c_wait(di, CW_F(0), CW_END) != SRD_OK)
+        return;
+    uint64_t es = di_samplenum(di);
+
+    char text[64];
+    snprintf(text, sizeof(text), "%" PRIu64 " samples", es - ss);
+    c_put(di, ss, es, out_ann, 0, text);
+}
+```
+
+C 需要 stdio.h 和 inttypes.h；out_ann 为已注册的输出 ID。起止采样号必须使用 uint64_t，长时间捕获可能超过 32 位范围。
+
+| 上升沿 | 下降沿 | 注释 |
+| --- | --- | --- |
+| 100 | 125 | 25 samples |
+| 160 | 200 | 40 samples |
+| 240 | 无 | 不输出完整脉冲 |
+
+## 实例三：等待绝对采样目标
+
+异步协议需要在指定时间读取电平。例如采样率 1 MHz、波特率 100000，UART 第一个数据位中心位于起始沿后 15 个采样间隔。
+
+### Python
+
+```python
+ss = self.samplenum
+bit = self.samplerate / 100000
+target = ss + round(1.5 * bit)
+delta = target - self.samplenum
+if delta > 0:
+    (rx,) = self.wait({'skip': delta})
+```
+
+### C
+
+```c
+uint64_t ss = di_samplenum(di);
+double bit = (double)c_samplerate(di) / 100000;
+uint64_t target = ss + (uint64_t)llround(1.5 * bit);
+uint64_t now = di_samplenum(di);
+if (target > now) {
+    if (c_wait(di, CW_SKIP(target - now), CW_END) != SRD_OK)
+        return;
+    uint8_t rx = c_pin(di, 0);
+    /* Process RX here. */
+}
+```
+
+C 使用 math.h 中的 llround。不要在目标已过去时直接执行无符号减法。连续位的目标应从同一起点计算，详见 [UART 解码实战](/docs/decoders/uart-lab)。
+
+完整脉宽程序可从 [Python 教程](/docs/decoders/python-decoder) 和 [C 教程](/docs/decoders/c-decoder) 下载运行。

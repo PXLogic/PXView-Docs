@@ -1,0 +1,259 @@
+---
+title: UART 解码实战
+description: 从起始位、位中心采样到 8N1 字节和错误检测。
+---
+
+import { UartLesson } from '@/components/protocol-learning';
+
+UART 不传输时钟，接收端必须根据波特率和起始边沿推算每一位的采样时间。本节实现单路 RX、8 位数据、无校验、1 个停止位（8N1）的教学解码器。
+
+[下载完整 UART 教学模块](/uart_lesson.zip) · [下载测试波形生成脚本](/protocol_lesson_test.py)
+
+## 1. 读懂一帧
+
+以 100000 baud、1 MHz 采样率为例，每位有 10 个采样间隔。发送 0x96 时，数据低位先行：
+
+```text
+空闲  START  D0 D1 D2 D3 D4 D5 D6 D7 STOP
+  1     0     0  1  1  0  1  0  0  1   1
+        ↑
+        起始下降沿 ss = 20
+```
+
+| 字段 | 相对起点的采样中心 | 本例采样号 |
+| --- | --- | --- |
+| 起始位 | 0.5 × bit | 25 |
+| D0 | 1.5 × bit | 35 |
+| D7 | 8.5 × bit | 105 |
+| 停止位 | 9.5 × bit | 115 |
+
+采样中心离边沿最远，有利于容忍发送端与接收端之间的时钟偏差。不要用每位独立四舍五入后的宽度反复累加，否则可能产生累积误差。
+
+<UartLesson />
+
+## 2. 定义输入和配置
+
+创建 uart_lesson/ 目录，按照[第一个 Python 解码器](/docs/decoders/python-decoder)的模块结构编写文件。使用一个 RX 通道与整数波特率选项：
+
+```python
+channels = ({'id': 'rx', 'name': 'RX', 'desc': 'RX'},)
+options = ({'id': 'baudrate', 'desc': 'Baud rate',
+            'default': 100000},)
+annotations = (('data', 'Data'), ('error', 'Error'))
+annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+```
+
+metadata 保存采样率；start 注册 OUTPUT_ANN。采样率除以波特率得到每位的采样间隔数。教学模块要求每位至少四个采样点。
+
+## 3. 确认起始位
+
+```python
+self.wait({0: 'f'})
+ss = self.samplenum
+(start,) = self.wait({'skip': round(bit / 2)})
+if start != 0:
+    continue
+```
+
+下降沿只是候选起点。如果半位后信号已经回到高电平，则放弃这个候选帧。
+
+## 4. 在绝对目标位置采样
+
+```python
+value = 0
+for i in range(8):
+    target = ss + round((1.5 + i) * bit)
+    (pin,) = self.wait({'skip': target - self.samplenum})
+    value |= pin << i
+```
+
+LSB first 使用左移 i 位将数据放回字节中的正确位置。每个采样目标都由最初的 ss 计算，避免逐位累积取整误差。
+
+## 5. 检查停止位
+
+```python
+target = ss + round(9.5 * bit)
+(stop,) = self.wait({'skip': target - self.samplenum})
+self.put(ss, self.samplenum, self.out,
+         [0 if stop else 1,
+          [f'0x{value:02X}' if stop else 'Invalid stop bit']])
+```
+
+停止位为低表示帧格式错误，输出到 Error 行。注释区间在本例中截止于停止位中心，不是完整停止位末端。
+
+## 6. 导入和测试
+
+将 ZIP 解压到独立目录，通过用户解码器菜单导入 uart_lesson 文件夹。设置波特率并映射 RX。
+
+按[协议实战测试](/docs/decoders/protocol-tests)运行 uart_lesson_ok 和 uart_lesson_bad_stop 两个案例：
+
+| 场景 | 期望注释 | 测试 |
+| --- | --- | --- |
+| 正常 8N1 | 0x96 | PASS |
+| 停止位为低 | Invalid stop bit | PASS |
+
+## 7. 扩展为实际 UART
+
+加入可配置数据位、奇偶校验、反相输入、多停止位、RX/TX 独立状态和 BREAK 检测。对于双向通信，不能串行阻塞等待一侧完整帧，应为每个方向维护独立状态和采样目标，并将等待条件合并。
+
+仓库的 libsigrokdecode/decoders/uart/pd.py 与 c_decoders/uart_c.c 提供完整 UART 实现。通过[解码器查询](/docs/reference/decoder-schema)查看支持的通道和参数。
+
+## 完整源码
+
+<details>
+<summary>展开 pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'uart_lesson'
+    name = 'UART lesson'
+    longname = 'UART lesson'
+    desc = 'Educational UART lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'rx', 'name': 'RX', 'desc': 'RX'},)
+    options = ({'id': 'baudrate', 'desc': 'Baud rate', 'default': 100000},)
+    annotations = (('data', 'Data'), ('error', 'Error'))
+    annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.samplerate = None
+    def metadata(self, key, value):
+        if key == srd.SRD_CONF_SAMPLERATE:
+            self.samplerate = value
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        baud = self.options['baudrate']
+        if not self.samplerate or baud <= 0 or self.samplerate < 4 * baud:
+            raise ValueError('Require at least four samples per bit')
+        bit = self.samplerate / baud
+        while True:
+            self.wait({0: 'f'})
+            ss = self.samplenum
+            (start,) = self.wait({'skip': round(bit / 2)})
+            if start != 0:
+                continue
+            value = 0
+            for i in range(8):
+                target = ss + round((1.5 + i) * bit)
+                (pin,) = self.wait({'skip': target - self.samplenum})
+                value |= pin << i
+            target = ss + round(9.5 * bit)
+            (stop,) = self.wait({'skip': target - self.samplenum})
+            self.put(ss, self.samplenum, self.out,
+                     [0 if stop else 1, [f'0x{value:02X}' if stop else 'Invalid stop bit']])
+```
+
+</details>
+
+## 原生 C 实现
+
+[下载完整 C 源码](/uart_lesson_c.c)。使用相同的通道、协议配置和注释类别，按 [C 解码器快速入门](/docs/decoders/c-decoder) 编译，或使用 [协议实战测试](/docs/decoders/protocol-tests) 的独立构建命令。
+
+<details>
+<summary>展开完整 C 源码</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"rx", "RX", "RX", 0, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", row_0, 1},
+    {"error", "Error", row_1, 1}
+};
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+};
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "uart_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int64_t baud = c_opt_int(di, "baudrate", 100000);
+    uint64_t rate = c_samplerate(di);
+    if (baud <= 0 || !rate || (double)rate / baud < 4) return;
+    double bit = (double)rate / baud;
+    while (1) {
+        if (c_wait(di, CW_F(0), CW_END) != SRD_OK) return;
+        uint64_t ss = di_samplenum(di);
+        if (c_wait(di, CW_SKIP((uint64_t)llround(bit / 2)), CW_END) != SRD_OK) return;
+        if (c_pin(di, 0) != 0) continue;
+        unsigned value = 0;
+        for (int i = 0; i < 8; ++i) {
+            uint64_t target = ss + (uint64_t)llround((1.5 + i) * bit);
+            if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK) return;
+            value |= (unsigned)c_pin(di, 0) << i;
+        }
+        uint64_t target = ss + (uint64_t)llround(9.5 * bit);
+        if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK) return;
+        char text[16];
+        snprintf(text, sizeof(text), "0x%02X", value);
+        int stop = c_pin(di, 0);
+        c_put(di, ss, di_samplenum(di), s->out, stop ? 0 : 1,
+              stop ? text : "Invalid stop bit");
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "uart_lesson_c", .name = "UART lesson (C)", .longname = "UART lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 1,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 2,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .options = options, .num_options = 1,
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+    if (!options[0].def) options[0].def = g_variant_new_int64(100000);
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

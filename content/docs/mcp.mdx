@@ -1,0 +1,169 @@
+---
+title: MCP 接入
+description: 将 AI 客户端连接到 PXView，使用自然语言操作设备、采集信号和分析协议。
+---
+
+## 什么是 MCP？
+
+MCP（Model Context Protocol，模型上下文协议）让支持 MCP 的 AI 客户端调用 PXView 提供的工具，例如查询设备、配置采集、协议解码和导出数据。PXView 本身提供设备控制与分析能力，AI 客户端负责理解你的需求并选择工具。
+
+## 启动 MCP 服务
+
+启动 PXView，在右侧工具栏点击 MCP，查看服务状态及连接命令。也可以使用支持 MCP 的后台运行方式。
+
+| 项目 | 默认配置 |
+|---|---|
+| 服务地址 | `http://127.0.0.1:10110` |
+| MCP 端点 | `/` 或 `/mcp` |
+| 协议版本 | 2025-03-26 |
+| 传输方式 | Streamable HTTP |
+
+MCP 面板提供打开网页聊天界面、连接 AI 工具、重启服务及系统提示词等功能。端口发生变化时，请以面板显示的实际地址为准。
+
+## 连接 AI 客户端
+
+以下命令需要在已经安装对应客户端的终端中执行。
+
+### Claude Code
+
+```powershell
+claude mcp add --transport http pxview http://127.0.0.1:10110
+```
+
+### Codex
+
+```powershell
+codex mcp add --url http://127.0.0.1:10110 pxview
+```
+
+### 其他客户端
+
+在支持 Streamable HTTP 的客户端中添加名为 pxview 的 MCP 服务器，填写地址 `http://127.0.0.1:10110/mcp`。对于 OpenCode 等客户端，请使用其当前版本支持的远程 MCP 配置方式。
+
+PXView 面板内提供的 Claude Code 和 Codex 命令可作为连接参考。客户端命令的兼容性取决于安装版本。
+
+## 第一次使用
+
+连接成功后，可以先让 AI 执行只读操作：
+
+> 请通过 PXView 查询可用设备，列出设备名称和 ID，先不要开始采集。
+
+确认设备和通道后，再提出明确的采集任务：
+
+> 使用可用的演示设备，检查其支持的工作模式与采样率。选择逻辑分析模式，使用支持的参数采集一段短信号，并展示分析结果。
+
+连接真实硬件前，请确认接线、输入耐压、采样率以及触发条件。不要让 AI 在未确认电气条件时自行设置硬件。
+
+## 标准工作流程
+
+1. 使用 `get_devices` 查询设备。
+2. 使用 `create_session` 建立会话，或使用当前已连接的会话。
+3. 查询支持的工作模式并切换到目标模式。
+4. 查询通道，配置采样参数和触发条件。
+5. 按需添加协议解码器。
+6. 使用 `start_capture` 开始采集；已建立会话并完成配置时省略 `deviceId`。
+7. Buffer 单次采集可使用 `wait_capture`；Stream 采集使用 `stop_capture` 结束。
+8. 查询波形、测量值、解码结果，按需导出。
+
+## 可用 MCP 工具
+
+当前接口提供以下 45 个工具。
+
+| 分类 | 工具 |
+|---|---|
+| 工作模式 | `get_supported_work_modes`、`get_work_mode`、`switch_work_mode` |
+| 设备与通道 | `get_devices`、`get_channels`、`refresh_device_list`、`connect_device`、`disconnect_device` |
+| 采集 | `start_capture`、`stop_capture`、`wait_capture`、`get_capture_status` |
+| 会话与文件 | `list_sessions`、`create_session`、`destroy_session`、`set_active_session`、`get_session_status`、`load_capture`、`save_capture`、`close_capture` |
+| 协议解码 | `list_analyzers`、`get_analyzer_options`、`add_analyzer`、`remove_analyzer`、`get_analyzer_results`、`get_active_decoders`、`clear_all_decoders`、`reconfigure_decoder` |
+| 配置 | `set_sample_config`、`configure_channel`、`configure_trigger`、`configure_probe`、`configure_glitch_filter`、`configure_signal_invert`、`get_config`、`set_config`、`set_export_config` |
+| 波形与测量 | `get_samples`、`find_next_edge`、`find_pattern`、`get_measurement_results`、`configure_cursors`、`configure_error_state` |
+| 数据导出 | `export_raw_data`、`export_data_table_csv` |
+
+不同工作模式支持的工具不同。逻辑解码及毛刺滤波适用于 Logic/MSO；探头配置及模拟测量功能适用于相应的 Analog/DSO/MSO 模式。完整参数见 [MCP API Explorer](/docs/reference/mcp-schema)，也可以通过 tools/list 查询运行中的服务。
+
+## 采集参数
+
+`start_capture` 使用以下直接传入的参数，不需要额外嵌套配置对象。
+
+| 参数 | 说明 |
+|---|---|
+| deviceId | 可选设备 ID，省略时使用活动设备 |
+| digitalChannels / analogChannels | 数字或模拟通道索引列表 |
+| digitalSampleRate / analogSampleRate | 采样率（Hz） |
+| digitalThresholdVolts | 数字阈值电压 |
+| channelMode | Buffer 或 Stream，区分大小写 |
+| captureMode | manual、single、repeat 或 loop |
+| durationSeconds | 定时采集时长，单位秒 |
+| sampleCount | 采样点数限制 |
+| repeatIntervalSeconds | 重复采集间隔（秒） |
+| instant | 立即采集选项 |
+| pattern | Demo 信号模式 |
+| rleEnabled | RLE 压缩开关 |
+
+注意：Stream 模式下，当前 MCP 接口忽略 durationSeconds 和 sampleCount，需要通过 stop_capture 结束采集。触发和毛刺滤波使用独立配置工具。
+
+## 直接测试 MCP API
+
+以下 PowerShell 示例可在 Windows 中执行，用于检查服务器是否可用，不需要模型 API 密钥。
+
+```powershell
+$url = 'http://127.0.0.1:10110/mcp'
+$headers = @{ Accept = 'application/json, text/event-stream' }
+
+$init = @{
+  jsonrpc = '2.0'
+  id = 1
+  method = 'initialize'
+  params = @{
+    protocolVersion = '2025-03-26'
+    capabilities = @{}
+    clientInfo = @{ name = 'pxview-test'; version = '1.0' }
+  }
+} | ConvertTo-Json -Depth 8
+
+Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $init
+```
+
+查询完整工具列表：
+
+```powershell
+$body = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+$result = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+$result.result.tools | Select-Object name, description
+```
+
+查询设备（只读）：
+
+```powershell
+$body = '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_devices","arguments":{}}}'
+Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+## Web 客户端
+
+如果安装包包含 Web 客户端，可以通过 MCP 面板打开浏览器聊天页面，也可以访问 `http://127.0.0.1:10110/`。
+
+在网页设置中配置模型服务的 API Base URL、API Key 和 Model。API Key 请妥善保管，不要将其写入公开文档、截图或代码仓库。
+
+从源码构建 Web 客户端的项目提供以下构建目标：
+
+```bash
+ninja webui
+ninja install-webui
+```
+
+更多自然语言操作说明见 [AI 智能分析](/docs/ai)，命令行自动化操作见 [CLI 命令行](/docs/cli)。
+
+## 常见问题
+
+| 问题 | 检查方法 |
+|---|---|
+| 连接失败 | 确认 PXView 正在运行、端口正确，使用 Streamable HTTP |
+| No active session | 检查设备连接，建立或选择会话 |
+| 工具调用失败 | 查询当前 tools/list schema，确认参数和工作模式 |
+| 解码结果为空 | 检查采集状态、通道映射和解码参数 |
+| Stream 等待超时 | 使用 stop_capture 主动结束采集 |
+| 网页端无法访问 | 确认安装包包含 Web 客户端，或从源码构建安装 |
+
+默认服务用于本机访问。不要未经授权将可控制硬件的 MCP 端口暴露到公网。

@@ -1,0 +1,193 @@
+---
+title: "C 解码器 API v4"
+description: "等待条件、注释和协议输出"
+---
+
+## 核心接口
+
+| C 接口 | 功能 |
+| --- | --- |
+| c_wait | 等待采样条件 |
+| c_pin | 读取当前通道电平 |
+| di_samplenum | 获取当前采样号 |
+| di_matched | 获取匹配条件位掩码 |
+| c_put | 输出注释 |
+| c_proto | 输出协议数据 |
+| decode_upper | 接收下层协议数据 |
+
+## 等待条件
+
+```c
+int c_wait(struct srd_decoder_inst *di, ...);
+```
+
+条件以 CW_END 结束，CW_OR 分隔多个候选条件组。返回 SRD_OK 表示匹配成功，非零表示应结束当前解码。
+
+| 宏 | 条件 |
+| --- | --- |
+| CW_H(ch) | 高电平 |
+| CW_L(ch) | 低电平 |
+| CW_R(ch) | 上升沿 |
+| CW_F(ch) | 下降沿 |
+| CW_E(ch) | 任意边沿 |
+| CW_N(ch) | 无边沿 |
+| CW_SKIP(n) | 跳过采样点 |
+
+例如：
+
+```c
+if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+    return;
+```
+
+此片段用于 void 类型的 decode 回调，等待逻辑通道 0 的上升沿。
+
+## 元数据和实例状态
+
+srd_c_decoder 定义通道、选项、注释行、输入输出类型、状态大小和生命周期回调。
+
+参考：doc/c-decoder-guide.md 第 2 节及附录。
+
+## 注释与输出注册
+
+在 start 回调注册输出，保存返回的输出 ID，后续输出使用该 ID。
+
+```c
+int out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "pwm");
+c_put(di, ss, es, out_ann, 0, "Duty cycle: 25%", "25%");
+```
+
+| 接口 | 参数顺序（省略 di） | 用途 |
+| --- | --- | --- |
+| c_put | ss, es, out, cls, ... | 多级注释文本 |
+| c_put_v | ss, es, out, cls, val, ... | 附带数值及十六进制文本 |
+| c_put_t | ss, es, out, cls, tp, ... | 附带注释类型 |
+| c_reg_out | output_type, proto_id | 注册输出 |
+| c_reg_meta | output_type, proto_id, meta_type, meta_name, meta_descr | 注册元数据输出 |
+| c_put_bin | ss, es, out, bin_class, size, data | 二进制数据 |
+| c_put_logic | ss, es, out, channel_mask, values, num_channels | 逻辑输出 |
+| c_put_meta_int | ss, es, out, value | 整数元数据 |
+| c_put_meta_dbl | ss, es, out, value | 浮点元数据 |
+| c_put_analog | ss, es, out, channel, num_channels, data, num_samples, scale | 模拟数据 |
+| c_put_analog_timed | out, channel, num_channels, data, start_samples, end_samples, num_samples, scale | 带独立时间区间的模拟数据 |
+
+ss、es 均为采样号而非秒；cls 是注释类下标而非注释行下标。c_put_v 的十六进制格式在当前头文件中使用 unsigned int 转换，不能据此假定会保留任意 64 位整数的完整十六进制文本。
+
+## 通道、采样率与选项
+
+| 接口 | 参数（省略 di） | 返回 |
+| --- | --- | --- |
+| c_pin | ch | 当前电平；未连接通道返回 0xFF（应先检查连接） |
+| c_has_ch | ch | 通道是否连接 |
+| c_samplerate | 无 | uint64_t，Hz |
+| c_last_samplenum | 无 | 上次等待的采样号 |
+| c_init_pin | ch | 初始引脚值 |
+| c_opt_int | key, defval | int64_t |
+| c_opt_str | key, defval | const char * |
+| c_opt_dbl | key, defval | double |
+| c_opt_bool | key, defval | int |
+
+## 协议字段
+
+c_proto 的变参以 C_END 终止，字段可使用 C_U8、C_U16、C_U32、C_U64、C_I8、C_I16、C_I32、C_I64、C_F64、C_STR、C_BYTES 构造。
+
+```c
+c_proto(di, ss, es, out_proto, "DATA READ", C_U8(byte), C_END);
+```
+
+## 高速采样访问
+
+当前头文件还提供 c_fetch_packed_multi 和 c_consume_samples，适用于直接处理位打包输入的高速解码器。缓冲区仅在当前输入块未被释放或推进时有效。编写此类实现前，应先参考仓库内现有高速解码器，明确位偏移、常量通道和块边界处理，不要直接缓存输入指针跨块使用。
+
+## 状态和导出宏
+
+- c_decoder_get_private / c_decoder_set_private：访问实例私有状态。
+- C_DECODER_STATE：生成状态类型和 reset/destroy；含动态资源时应自行管理生命周期。
+- C_DECODER_DEFINE：生成解码器定义及 DLL 入口和版本函数。
+- srd_c_decoder_entry / srd_c_decoder_api_version：DLL 导出入口。
+
+
+## c_wait 的组合条件与采样目标
+
+```c
+int ret = c_wait(di, CW_E(2), CW_OR, CW_R(0), CW_L(2), CW_END);
+if (ret != SRD_OK)
+    return;
+if (di_matched(di) & 1) {
+    /* Chip select changed. */
+} else if (di_matched(di) & 2) {
+    /* Rising clock while selected. */
+}
+```
+
+同组条件为 AND，CW_OR 分隔 OR 组。di_matched 是位掩码，不是枚举；可能有多个组同时匹配。CW_SKIP 接收 uint64_t 采样间隔数，必须在 CW_END 前使用。
+
+```c
+uint64_t target = ss + offset;
+if (target > di_samplenum(di)) {
+    if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK)
+        return;
+}
+```
+
+先比较目标与当前位置，避免无符号减法下溢。
+
+## 选项的类型与默认值
+
+srd_decoder_option 的 def 使用 GVariant。选项表中声明 ID、描述、默认值和可选值；入口函数初始化默认值，例如：
+
+```c
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+};
+```
+
+在 srd_c_decoder_entry 中初始化 options[0].def 为 g_variant_new_int64(115200)，并将 options 数组及 num_options 填入解码器描述。解码时用 c_opt_int(di, "baudrate", 115200) 获取配置。
+
+字符串使用 c_opt_str，浮点使用 c_opt_dbl。字符串指针属于引擎管理，不应由解码器释放。
+
+## 实例内存管理
+
+推荐对 reset 中的私有指针进行检查，首次分配，后续清零或重置字段；destroy 释放并置空。对于包含动态资源的状态，在 reset 前释放旧资源，不要直接 memset 覆盖指针。
+
+当前 C_DECODER_STATE 宏生成的 reset 每次调用 calloc；需要反复重置或管理复杂状态的模块应显式实现 reset 与 destroy，以避免丢失旧分配。
+
+## 结构化协议输出
+
+```c
+int out = c_reg_out(di, SRD_OUTPUT_PROTO, "demo_bus");
+c_proto(di, ss, es, out, "DATA", C_U8(0x96), C_END);
+```
+
+上层实现 decode_upper，签名为：
+
+```c
+void decode_upper(struct srd_decoder_inst *di,
+    uint64_t ss, uint64_t es, const char *cmd,
+    const c_field *fields, int n_fields);
+```
+
+先判断命令和字段数量，再检查字段类型。C_BYTES 与 C_STR 引用的内存仅用于本次传递；若上层需长期保存，复制内容。
+
+## 位打包输入参数
+
+```c
+uint64_t n = c_fetch_packed_multi(di, channels, buffers,
+    const_values, num_channels, max_samples, &start_sample, &bit_offset);
+```
+
+| 参数 | 含义 |
+| --- | --- |
+| channels | 请求的内部通道索引数组 |
+| buffers | 返回各通道位打包缓冲指针 |
+| const_values | 常量通道值 |
+| num_channels | 请求通道数 |
+| max_samples | 本次最多处理的采样数 |
+| start_sample | 返回起始绝对采样号 |
+| bit_offset | 返回首个采样在首字节中的位偏移 |
+
+返回可访问的采样数量。处理完成后使用 c_consume_samples(di, processed) 推进输入。缓冲区不得在推进或释放后继续访问。
+
+## 实战索引
+
+[UART C](/docs/decoders/uart-lab) 使用 CW_SKIP 与采样率；[SPI C](/docs/decoders/spi-lab) 使用 OR 条件、片选、位序配置；[I²C C](/docs/decoders/i2c-lab) 使用多个事件条件与状态重置。完整源码均可下载。

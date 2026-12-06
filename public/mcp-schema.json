@@ -1,0 +1,937 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PXView MCP Automation API Schema",
+  "description": "PXView MCP tool definitions bundled with the documentation website.",
+  "version": "1.5.5",
+  "protocolVersion": "2025-03-26",
+  "transport": "JSON-RPC 2.0 over HTTP",
+  "defaultEndpoint": "http://127.0.0.1:10110/mcp",
+  "toolCount": 45,
+  "tools": {
+    "switch_work_mode": {
+      "description": "Switch the device work mode. MUST be called before configuring channels/triggers/probes. Modes: 0=Logic (digital channels, logic triggers, glitch filter, RLE), 1=Analog (analog/DAQ channels), 2=DSO (oscilloscope, DSO triggers, probe config, math/spectrum), 3=MSO (mixed signal). Use get_supported_work_modes to check which modes the device supports.",
+      "inputSchema": {
+        "properties": {
+          "mode": {
+            "description": "Work mode: 0=Logic, 1=Analog, 2=DSO, 3=MSO",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      }
+    },
+    "get_work_mode": {
+      "description": "Get the current device work mode. Returns: 0=Logic, 1=Analog, 2=DSO, 3=MSO, -1=Unknown. Call this to determine which channels/triggers/probe configs are available.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "get_supported_work_modes": {
+      "description": "Get the work modes supported by the current device. Returns an array of mode integers (0=Logic, 1=Analog, 2=DSO, 3=MSO). Call this before switch_work_mode to check device capabilities.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "get_devices": {
+      "description": "List connected devices and their IDs. Call this first to discover available devices before starting a capture.",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      }
+    },
+    "start_capture": {
+      "description": "Start a capture in the current work mode. Trigger configuration should be set separately via configure_trigger BEFORE calling this tool. Typical workflow: 1) get_devices, 2) switch_work_mode, 3) configure_channel, 4) set_sample_config, 5) configure_trigger, 6) start_capture, 7) wait_capture, 8) get_analyzer_results. In Stream mode (channelMode='Stream'), durationSeconds and sampleCount are ignored — use stop_capture to end streaming.",
+      "inputSchema": {
+        "properties": {
+          "analogChannels": {
+            "description": "Analog channel indices (Analog/MSO mode; as returned by get_channels)",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "analogSampleRate": {
+            "description": "Analog sample rate in Hz",
+            "type": "integer"
+          },
+          "captureMode": {
+            "description": "Collect mode: 'manual'/'single' (default, one-shot), 'repeat', 'loop'. NOTE: this is NOT the hardware Buffer/Stream mode — see channelMode. Values 'timed'/'stream' are NOT valid here.",
+            "type": "string"
+          },
+          "channelMode": {
+            "description": "Hardware acquisition mode: 'Buffer' (default) or 'Stream'. In Stream mode durationSeconds and sampleCount are ignored; call stop_capture to end streaming. Case-sensitive.",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Device ID (optional, uses active device if omitted)",
+            "type": "string"
+          },
+          "digitalChannels": {
+            "description": "Digital channel indices (Logic/MSO mode; as returned by get_channels)",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "digitalSampleRate": {
+            "description": "Digital sample rate in Hz",
+            "type": "integer"
+          },
+          "digitalThresholdVolts": {
+            "description": "Digital threshold voltage (e.g. 1.8)",
+            "type": "number"
+          },
+          "durationSeconds": {
+            "description": "Timed capture length in seconds (converted to sample limit; ignored in Stream mode)",
+            "type": "number"
+          },
+          "instant": {
+            "description": "Start instantly without buffering",
+            "type": "boolean"
+          },
+          "pattern": {
+            "description": "Demo pattern mode (e.g. 'random', 'graycode', 'i2c')",
+            "type": "string"
+          },
+          "repeatIntervalSeconds": {
+            "description": "Repeat interval in seconds",
+            "type": "number"
+          },
+          "rleEnabled": {
+            "description": "Enable RLE compression (Logic mode)",
+            "type": "boolean"
+          },
+          "sampleCount": {
+            "description": "Sample count limit (ignored in Stream mode)",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "stop_capture": {
+      "description": "Stop the current capture. Use in Stream mode or to abort a timed capture early.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "wait_capture": {
+      "description": "Wait for the current capture to complete. Returns when the capture is done or timeout is reached.",
+      "inputSchema": {
+        "properties": {
+          "timeoutMs": {
+            "description": "Timeout in milliseconds (default 300000)",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "get_capture_status": {
+      "description": "Get the current capture status (state, sample count, sample rate). Optionally exclude detailed progress info for lightweight polling.",
+      "inputSchema": {
+        "properties": {
+          "includeProgress": {
+            "description": "If true (default), include detailed progress info",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "load_capture": {
+      "description": "Load a previously saved capture from a file into the active session (switches the session's device to the file device).",
+      "inputSchema": {
+        "properties": {
+          "filePath": {
+            "description": "Path to a PXView session archive: '.pxl' (capture data, as written by save_capture) or '.pxc' (session/config file). Upstream sigrok session zip files are also supported.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filePath"
+        ],
+        "type": "object"
+      }
+    },
+    "save_capture": {
+      "description": "Save the current capture to a file.",
+      "inputSchema": {
+        "properties": {
+          "endSample": {
+            "description": "End sample for partial save. Omit both startSample and endSample for a full save; if provided, must satisfy startSample <= endSample.",
+            "type": "integer"
+          },
+          "filePath": {
+            "description": "Output file path — written as a PXView session archive ('.pxl')",
+            "type": "string"
+          },
+          "startSample": {
+            "description": "Start sample for partial save",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filePath"
+        ],
+        "type": "object"
+      }
+    },
+    "close_capture": {
+      "description": "Close the current capture and release its data.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "add_analyzer": {
+      "description": "Add a protocol decoder (analyzer). Only available in Logic/MSO mode (decoders need digital channels). Best called BEFORE start_capture for auto-decode. Use stackOnAnalyzerId to stack decoders (e.g., SPI on top of I2C).",
+      "inputSchema": {
+        "properties": {
+          "channelMap": {
+            "description": "Channel mapping: key = decoder channel name as listed by get_analyzer_options ('channels' array), value = hardware channel index",
+            "type": "object"
+          },
+          "decoderId": {
+            "description": "Decoder ID (e.g. 'i2c', 'spi')",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label for this analyzer instance",
+            "type": "string"
+          },
+          "options": {
+            "description": "Decoder options as key-value pairs (keys = option ids from get_analyzer_options; values are strings or JSON scalars)",
+            "type": "object"
+          },
+          "stackOnAnalyzerId": {
+            "description": "Analyzer instance ID to stack on top of (e.g. stack a secondary decoder onto a lower-level one)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decoderId"
+        ],
+        "type": "object"
+      }
+    },
+    "remove_analyzer": {
+      "description": "Remove a previously added protocol decoder.",
+      "inputSchema": {
+        "properties": {
+          "analyzerId": {
+            "description": "Analyzer instance ID (from the add_analyzer response or get_active_decoders 'instance_id')",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analyzerId"
+        ],
+        "type": "object"
+      }
+    },
+    "list_analyzers": {
+      "description": "List all available protocol decoders and their channel requirements. Optionally filter by decoder name.",
+      "inputSchema": {
+        "properties": {
+          "filter": {
+            "description": "Optional: filter by decoder name (e.g. 'i2c', 'spi', 'uart')",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "get_analyzer_options": {
+      "description": "Get the configuration options for a specific protocol decoder.",
+      "inputSchema": {
+        "properties": {
+          "decoderId": {
+            "description": "Decoder ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decoderId"
+        ],
+        "type": "object"
+      }
+    },
+    "get_analyzer_results": {
+      "description": "Read decoded protocol data from a previously added analyzer. Returns annotation array with sample ranges and text. Set includeMetadata=true to get annotation class names in the top-level 'metadata' field (not affected by maxCount).",
+      "inputSchema": {
+        "properties": {
+          "analyzerId": {
+            "description": "Analyzer instance ID (from the add_analyzer response or get_active_decoders 'instance_id')",
+            "type": "string"
+          },
+          "annClass": {
+            "description": "Optional: only return annotations of this ann_class. Use includeMetadata to discover class names. Default = all classes",
+            "type": "integer"
+          },
+          "endSample": {
+            "description": "End sample (default = all)",
+            "type": "integer"
+          },
+          "includeMetadata": {
+            "description": "If true, include annotation class names in 'metadata' field",
+            "type": "boolean"
+          },
+          "maxCount": {
+            "description": "Max annotations to return (default 1000)",
+            "type": "integer"
+          },
+          "startSample": {
+            "description": "Start sample (default 0)",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "analyzerId"
+        ],
+        "type": "object"
+      }
+    },
+    "export_raw_data": {
+      "description": "Export raw sample data to files. Supports formats: 'csv', 'binary', 'vcd', 'hex', 'bits'. Only available after capture is complete. Each channel is written to its own file (channel_N.<ext> / analog_N.<ext>).",
+      "inputSchema": {
+        "properties": {
+          "analogChannels": {
+            "description": "Analog channel indices (as returned by get_channels). REQUIRED for csv/vcd/hex/bits — omitted lists export nothing; only 'binary' defaults to all enabled channels when omitted",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "analogDownsampleRatio": {
+            "description": "Analog downsample ratio (default 1)",
+            "type": "integer"
+          },
+          "digitalChannels": {
+            "description": "Digital channel indices (as returned by get_channels). REQUIRED for csv/vcd/hex/bits — omitted lists export nothing; only 'binary' defaults to all enabled channels when omitted",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "directory": {
+            "description": "Output directory path",
+            "type": "string"
+          },
+          "format": {
+            "description": "Output format: csv | binary | vcd | hex | bits (default: csv)",
+            "type": "string"
+          },
+          "iso8601Timestamp": {
+            "description": "Use ISO8601 timestamp in filename",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "directory"
+        ],
+        "type": "object"
+      }
+    },
+    "export_data_table_csv": {
+      "description": "Export decoded analyzer data as a CSV table. Single mode: provide analyzerId + optional radixType. Multi mode: provide 'analyzers' array of {analyzerId, radixType} objects — generates separate files named <prefix>_<analyzerId>.csv. 'analyzers' overrides analyzerId when provided.",
+      "inputSchema": {
+        "properties": {
+          "analyzerId": {
+            "description": "Single mode: analyzer instance ID (from add_analyzer response or get_active_decoders)",
+            "type": "string"
+          },
+          "analyzers": {
+            "description": "Multi mode: array of {analyzerId, radixType} objects. When provided, overrides analyzerId/radixType.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "filePath": {
+            "description": "Output CSV file path (or prefix for multi mode)",
+            "type": "string"
+          },
+          "iso8601Timestamp": {
+            "description": "Use ISO8601 timestamp",
+            "type": "boolean"
+          },
+          "radixType": {
+            "description": "Radix for numeric values: 0=keep decoder text (default), 1=Binary, 2=Decimal, 3=Hex, 4=Ascii",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filePath"
+        ],
+        "type": "object"
+      }
+    },
+    "get_channels": {
+      "description": "Get channel list for the current or specified work mode. If mode is specified and differs from the current mode, returns channel counts for that mode without switching (useful for exploring device capabilities before switch_work_mode). If mode matches the current mode or is omitted, returns full channel details for the current active mode.",
+      "inputSchema": {
+        "properties": {
+          "mode": {
+            "description": "Optional: query channels for a specific mode without switching (0=Logic, 1=Analog, 2=DSO, 3=MSO)",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "refresh_device_list": {
+      "description": "Trigger a hot-plug rescan of all device drivers and return the updated device list. Use this when a USB device is connected or disconnected after startup.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "set_sample_config": {
+      "description": "Set sample configuration parameters. All params optional — only provided params are updated. Sample rate type (digital/analog/dso) is determined by current work mode. Call get_session_status with include='config' to read current values.",
+      "inputSchema": {
+        "properties": {
+          "collectMode": {
+            "description": "0=Single, 1=Repeat, 2=Loop",
+            "type": "integer"
+          },
+          "repeatInterval": {
+            "description": "Repeat interval in seconds",
+            "type": "number"
+          },
+          "sampleLimit": {
+            "description": "Sample count limit",
+            "type": "integer"
+          },
+          "sampleRate": {
+            "description": "Sample rate in Hz (applies to current mode)",
+            "type": "integer"
+          },
+          "timeBase": {
+            "description": "Time base in nanoseconds (written as SR_CONF_TIMEBASE uint64; mainly meaningful in DSO/Analog modes)",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "configure_channel": {
+      "description": "Configure a channel: enable/disable and/or set display name. All params except channelIndex are optional — only provided params are updated.",
+      "inputSchema": {
+        "properties": {
+          "channelIndex": {
+            "description": "Channel index as returned by get_channels ('index' field)",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "Enable/disable the channel",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Display name for the channel",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channelIndex"
+        ],
+        "type": "object"
+      }
+    },
+    "configure_trigger": {
+      "description": "Get or set trigger configuration. Automatically uses LogicTrigger or DsoTrigger based on current work mode. Call with no args to get current config (recommended BEFORE setting: edit the returned configJson instead of building one from scratch). Logic mode: stageCount + configJson. DSO mode: source, slope, horizPos (percentage 0-100). Note: holdoff/margin/channel are accepted but not yet applied to hardware (reserved for future use).",
+      "inputSchema": {
+        "properties": {
+          "channel": {
+            "description": "DSO trigger: channel index (reserved, not yet applied to hardware)",
+            "type": "integer"
+          },
+          "configJson": {
+            "description": "Logic trigger: config JSON object as returned by a no-arg GET call: {\"enabled\":0|1, \"position\":0-100, \"trigger_config\":{...}}",
+            "type": "string"
+          },
+          "holdoff": {
+            "description": "DSO trigger: holdoff (reserved, not yet applied to hardware)",
+            "type": "number"
+          },
+          "horizPos": {
+            "description": "DSO trigger: horizontal trigger position as percentage 0-100",
+            "type": "number"
+          },
+          "margin": {
+            "description": "DSO trigger: margin (reserved, not yet applied to hardware)",
+            "type": "number"
+          },
+          "slope": {
+            "description": "DSO trigger: slope (0=Rising, 1=Falling)",
+            "type": "integer"
+          },
+          "source": {
+            "description": "DSO trigger: source (0=Auto, 1=CH0, 2=CH1, 3=CH0 and CH1, 4=CH0 or CH1)",
+            "type": "integer"
+          },
+          "stageCount": {
+            "description": "Logic trigger: stage count",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "configure_probe": {
+      "description": "Get or set probe configuration (vdiv/coupling/vfactor). Only available in DSO/Analog/MSO mode — returns error in Logic mode. Call with just channelIndex to get current config.",
+      "inputSchema": {
+        "properties": {
+          "channelIndex": {
+            "description": "Channel index as returned by get_channels ('index' field)",
+            "type": "integer"
+          },
+          "coupling": {
+            "description": "Coupling: 0=AC, 1=DC",
+            "type": "integer"
+          },
+          "mapDefault": {
+            "description": "Use default probe mapping",
+            "type": "boolean"
+          },
+          "vdiv": {
+            "description": "Volts per division",
+            "type": "number"
+          },
+          "vfactor": {
+            "description": "Voltage factor (probe attenuation)",
+            "type": "number"
+          }
+        },
+        "required": [
+          "channelIndex"
+        ],
+        "type": "object"
+      }
+    },
+    "configure_glitch_filter": {
+      "description": "Get, set, or clear glitch filter (Logic/MSO mode only). Call with no args to get current config. Set channels+thresholds to enable. Set channels to [] to clear. Returns error in DSO/Analog mode.",
+      "inputSchema": {
+        "properties": {
+          "channels": {
+            "description": "Channel indices. Empty array = clear.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "modes": {
+            "description": "Filter mode per channel (parallel array, same length as channels): 0=Both, 1=High, 2=Low",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "thresholds": {
+            "description": "Min pulse width in samples per channel (parallel array, same length as channels)",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "configure_signal_invert": {
+      "description": "Get, set, or clear signal invert. Call with no args to get current config. Set channels+invertStates to enable. Set channels to [] to clear.",
+      "inputSchema": {
+        "properties": {
+          "channels": {
+            "description": "Channel indices. Empty array = clear.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "invertStates": {
+            "description": "Invert state per channel (parallel array, same length as channels)",
+            "items": {
+              "type": "boolean"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "get_config": {
+      "description": "Read a generic SR_CONF_* config value by key. The 'type' field selects how to interpret the value — it must match the driver's declared type or the call fails (retry with another type). NOTE: 'int64' currently maps to int32 (no int64 getter exists yet). Common key numbers are listed in the server instructions (## Generic Config Keys). Use this to access device options not covered by dedicated tools.",
+      "inputSchema": {
+        "properties": {
+          "key": {
+            "description": "SR_CONF_* config key number (see the Generic Config Keys table in server instructions)",
+            "type": "integer"
+          },
+          "type": {
+            "description": "Value type: bool, int, int64, uint64, string, double",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "type": "object"
+      }
+    },
+    "set_config": {
+      "description": "Write a generic SR_CONF_* config value by key. The 'type' field selects how to interpret the value — it must match the driver's declared type or the call fails. NOTE: a successful write does NOT reload the SignalModel; prefer dedicated tools (set_sample_config, configure_probe, configure_trigger) when one exists. Common key numbers are listed in the server instructions (## Generic Config Keys).",
+      "inputSchema": {
+        "properties": {
+          "key": {
+            "description": "SR_CONF_* config key number (see the Generic Config Keys table in server instructions)",
+            "type": "integer"
+          },
+          "type": {
+            "description": "Value type: bool, int, int64, uint64, string, double",
+            "type": "string"
+          },
+          "value": {
+            "description": "Value to set: a JSON scalar whose type must match the 'type' field (e.g. true for bool, 1000000 for uint64, \"some text\" for string)"
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "type": "object"
+      }
+    },
+    "set_export_config": {
+      "description": "Set the sample range for save/export operations. Note: These are export/display offsets, not acquisition triggers.",
+      "inputSchema": {
+        "properties": {
+          "endSample": {
+            "description": "End sample index",
+            "type": "integer"
+          },
+          "startSample": {
+            "description": "Start sample index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "startSample",
+          "endSample"
+        ],
+        "type": "object"
+      }
+    },
+    "connect_device": {
+      "description": "Connect to a specific device by ID. Creates a new session if needed. Use get_devices first to discover available device IDs.",
+      "inputSchema": {
+        "properties": {
+          "deviceId": {
+            "description": "Device ID to connect to",
+            "type": "string"
+          }
+        },
+        "required": [
+          "deviceId"
+        ],
+        "type": "object"
+      }
+    },
+    "disconnect_device": {
+      "description": "Disconnect from a device. If no deviceId is provided, disconnects the active device.",
+      "inputSchema": {
+        "properties": {
+          "deviceId": {
+            "description": "Device ID to disconnect (optional)",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "get_session_status": {
+      "description": "Get session status including collect mode, repeat interval, and disk cache information. Use 'include' to optionally add sample config ('config') to the response.",
+      "inputSchema": {
+        "properties": {
+          "include": {
+            "description": "Optional extras: 'config' to include sample configuration",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "get_samples": {
+      "description": "Read raw samples from a channel. channelType must match the current work mode: 'logic' for Logic/MSO mode, 'analog' for Analog mode, 'dso' for DSO mode. Use get_work_mode to check current mode. Logic channels return a base64-encoded PACKED bitmap: 8 samples per byte, LSB-first — the same encoding as export_raw_data ('binary') and the .pxl/.pxc files. The response is self-describing: first_sample is the absolute sample index of bit 0 of data[0]; sample_count is how many samples the payload covers; byte_count == len(data) == ceil(sample_count/8); bits_per_sample is 1 and bit_order is 'lsb0'. Index it with bit(n) = (data[(n - first_sample) >> 3] >> ((n - first_sample) & 7)) & 1 for first_sample <= n < first_sample + sample_count. first_sample is startSample rounded DOWN to a byte boundary (up to 7 samples lower), so never assume bit 0 is startSample. truncated=true means the range was clipped at a snapshot block boundary — continue from first_sample + sample_count. Analog/DSO channels return float arrays instead. Units: DSO float samples are in VOLTS by default (pass normalized=true to get 0..1 full-scale amplitudes instead; the response 'unit' field tells you which). Analog float samples are in volts when the device sends float-encoded data, otherwise they are raw integer counts. Per-channel vdiv (V/div) and vfactor are available from get_channels.",
+      "inputSchema": {
+        "properties": {
+          "channelIndex": {
+            "description": "Channel index as returned by get_channels ('index' field)",
+            "type": "integer"
+          },
+          "channelType": {
+            "description": "Channel type — must match current work mode",
+            "enum": [
+              "logic",
+              "analog",
+              "dso"
+            ],
+            "type": "string"
+          },
+          "endSample": {
+            "description": "Last sample index (inclusive). Omit to read to the last captured sample",
+            "type": "integer"
+          },
+          "normalized": {
+            "description": "DSO only: return 0..1 full-scale amplitudes instead of volts (default false)",
+            "type": "boolean"
+          },
+          "startSample": {
+            "description": "First sample index (default 0). The payload starts at startSample rounded down to a byte boundary — read 'first_sample' in the response",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channelIndex",
+          "channelType"
+        ],
+        "type": "object"
+      }
+    },
+    "find_next_edge": {
+      "description": "Find the next signal edge (rising or falling) starting from a given sample position.",
+      "inputSchema": {
+        "properties": {
+          "channelIndex": {
+            "description": "Channel index as returned by get_channels ('index' field)",
+            "type": "integer"
+          },
+          "fromSample": {
+            "description": "Start searching from this sample",
+            "type": "integer"
+          },
+          "risingEdge": {
+            "description": "true=rising edge (default), false=falling edge",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fromSample",
+          "channelIndex"
+        ],
+        "type": "object"
+      }
+    },
+    "find_pattern": {
+      "description": "Find the next occurrence of a signal pattern. Single-channel mode: provide channelIndex + pattern (e.g. '1','0','x'). Multi-channel mode: provide 'channels' array of {channelIndex, state} objects to match a combined pattern across channels (e.g. I2C SCL=1+SDA=0). \"channels\" overrides channelIndex/pattern when provided.",
+      "inputSchema": {
+        "properties": {
+          "channelIndex": {
+            "description": "Single-channel mode: channel index as returned by get_channels ('index' field)",
+            "type": "integer"
+          },
+          "channels": {
+            "description": "Multi-channel mode: array of {channelIndex, state} objects (state: '1'/'0'/'x'), all channels must match simultaneously at the same sample. When provided, overrides channelIndex/pattern.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "fromSample": {
+            "description": "Start searching from this sample",
+            "type": "integer"
+          },
+          "pattern": {
+            "description": "Single-channel mode: pattern string ('1'=high, '0'=low, 'x'=don't care)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fromSample"
+        ],
+        "type": "object"
+      }
+    },
+    "get_active_decoders": {
+      "description": "Get the list of currently active (added) protocol decoders with their instance IDs.",
+      "inputSchema": {
+        "properties": {
+          "includeConfig": {
+            "description": "Accepted for compatibility; currently ignored — the response always includes instance_id/decoder_id/display_name/row_index/is_running/progress per decoder",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "clear_all_decoders": {
+      "description": "Remove all active protocol decoders from the session.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      }
+    },
+    "reconfigure_decoder": {
+      "description": "Reconfigure an existing decoder's options and channel map in place (no remove + re-add). Triggers re-decode.",
+      "inputSchema": {
+        "properties": {
+          "analyzerId": {
+            "description": "Analyzer instance ID (from the add_analyzer response or get_active_decoders 'instance_id')",
+            "type": "string"
+          },
+          "channelMap": {
+            "description": "Channel mapping: key = decoder channel name as listed by get_analyzer_options ('channels' array), value = hardware channel index",
+            "type": "object"
+          },
+          "options": {
+            "description": "Decoder options as key-value pairs (keys = option ids from get_analyzer_options; values are strings or JSON scalars)",
+            "type": "object"
+          }
+        },
+        "required": [
+          "analyzerId"
+        ],
+        "type": "object"
+      }
+    },
+    "list_sessions": {
+      "description": "List all sessions with their active status. Optionally include full device info per session.",
+      "inputSchema": {
+        "properties": {
+          "includeDeviceInfo": {
+            "description": "If true (default), include device info per session",
+            "type": "boolean"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "create_session": {
+      "description": "Create a new session. Optionally connect to a device or load a file.",
+      "inputSchema": {
+        "properties": {
+          "deviceId": {
+            "description": "Device ID to connect (optional)",
+            "type": "string"
+          },
+          "filePath": {
+            "description": "File path to load (optional): '.pxl'/'.pxc' PXView session archive or upstream sigrok session zip",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "destroy_session": {
+      "description": "Destroy a session by ID.",
+      "inputSchema": {
+        "properties": {
+          "sessionId": {
+            "description": "Session ID to destroy",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessionId"
+        ],
+        "type": "object"
+      }
+    },
+    "set_active_session": {
+      "description": "Switch the active session.",
+      "inputSchema": {
+        "properties": {
+          "sessionId": {
+            "description": "Session ID to make active",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessionId"
+        ],
+        "type": "object"
+      }
+    },
+    "get_measurement_results": {
+      "description": "Get measurement and analysis results. Specify which result types to include via the 'types' array. Only available in DSO/Analog/MSO mode.",
+      "inputSchema": {
+        "properties": {
+          "types": {
+            "description": "Array of result types to include: 'math', 'spectrum', 'lissajous'. Default: all available.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "configure_error_state": {
+      "description": "Get or clear the session error state. Call with no args or action='get' to read current errors. Use action='clear' to clear the error state.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Action: 'get' (default) or 'clear'",
+            "enum": [
+              "get",
+              "clear"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    "configure_cursors": {
+      "description": "Manage waveform cursors. Call with no args (or action='get') to list all cursors. Use action='add' with samplePos to add a cursor. Use action='remove' with index to remove a cursor by index. Use action='clear' to remove all cursors.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "Action: 'get' (default), 'add', 'remove', or 'clear'",
+            "enum": [
+              "get",
+              "add",
+              "remove",
+              "clear"
+            ],
+            "type": "string"
+          },
+          "index": {
+            "description": "Cursor index to remove (action='remove'; as listed by action='get')",
+            "type": "integer"
+          },
+          "samplePos": {
+            "description": "Sample position for new cursor (action='add')",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    }
+  }
+}

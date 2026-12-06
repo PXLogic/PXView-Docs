@@ -1,0 +1,483 @@
+---
+title: 从协议规范开发解码器
+description: 从时序图、字段表到完整状态机、Python/C 实现和异常测试。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+当一个芯片或自定义通信协议没有现成的解码器时，开发者需要直接从数据手册或协议规范出发。本章使用一份完整的教学协议，演示怎样把自然语言规则变成可执行的解码器，而不是从已有代码翻译。
+
+[下载 Python 模块](/spec_lesson_python.zip) · [下载完整 C 源码](/spec_lesson_c.c) · [下载测试脚本](/spec_lesson_test.py)
+
+## 1. 阅读规范：先确定协议行为
+
+假设设备采用以下自定义同步串行协议。本例不是某个商业芯片的正式规范；它定义了独立、可复现的教学协议。
+
+### 信号与时序
+
+| 信号 | 方向（相对发送端） | 规则 | 内部索引 |
+| --- | --- | --- | --- |
+| CLK | 输出 | 空闲低，上升沿采样 | 0 |
+| DATA | 输出 | MSB first，采样时稳定 | 1 |
+| CS | 输出 | 空闲高，下降沿开始帧，上升沿结束帧 | 2 |
+
+三个信号均为必需通道。CS 不是可选，因为没有它就不能确定可变长度帧的边界。CS 与 CLK 同时变化时优先处理 CS，不把该采样点当成数据位。
+
+```text
+CS    ‾‾‾|____________________________________|‾‾‾
+CLK   ___|__|‾|_|‾|_|‾|_ ... _|‾|_|‾|________|___
+DATA  ---|-- b7--b6--b5- ... --b1--b0---------|---
+         ↑                                    ↑
+       帧开始                                帧结束
+```
+
+### 帧格式
+
+```text
++--------+--------+------------------+--------+
+| CMD    | LEN    | PAYLOAD          | XOR    |
+| 8 bits | 8 bits | LEN × 8 bits     | 8 bits |
++--------+--------+------------------+--------+
+```
+
+| 字段 | 长度 | 约束 |
+| --- | --- | --- |
+| CMD | 1 字节 | 0x00～0xFF |
+| LEN | 1 字节 | 0～4 |
+| PAYLOAD | LEN 字节 | 原始数据 |
+| XOR | 1 字节 | CMD、LEN、全部 PAYLOAD 的按位异或 |
+
+CS 拉高时，只有字段数量正确、没有残缺位且校验匹配的帧才有效。非法长度、校验错误、多余字节立即报告；之后忽略本帧剩余输入，等待下一个 CS 下降沿恢复。采集开始时已处于低 CS 的残缺帧不解析；采集结束时 CS 未释放，不产生 Frame OK。
+
+真实数据手册还可能规定建立时间、保持时间、频率范围、超时、反相或校验多项式。应逐项记录条款、单位和解码要求，不能从示意图自行推断未定义行为。本教学协议只规定上述逻辑事件。
+
+## 2. 先计算预期输出
+
+在写代码前手工计算测试帧 A1 02 12 34 85：
+
+```python
+check = 0xA1 ^ 0x02 ^ 0x12 ^ 0x34
+assert check == 0x85
+```
+
+| 字节序号 | 数值 | 语义 |
+| --- | --- | --- |
+| 0 | A1 | CMD |
+| 1 | 02 | LEN = 2 |
+| 2 | 12 | DATA 0 |
+| 3 | 34 | DATA 1 |
+| 4 | 85 | XOR |
+
+预期有五条字段注释和一条 Frame OK。若把 85 改成 84，应产生校验错误而不是成功注释。测试预期来自规范，不从待测试的解码器输出复制。
+
+## 3. 将规则拆为状态机
+
+<Mermaid chart={"flowchart TD\n A[等待 CS 下降] --> B[读取 CMD]\n B --> C[读取 LEN]\n C -->|LEN 1-4| D[读取 Payload]\n C -->|LEN 0| E[读取 XOR]\n D -->|数据完整| E\n E -->|校验匹配| F[等待 CS 释放]\n F -->|字段与位数正确| G[Frame OK]\n C -->|长度非法| X[错误，忽略本帧]\n E -->|校验错误| X\n F -->|多余数据| X\n G --> A\n X -->|CS 释放| A"} />
+
+这里没有必要为每个字段设置一个枚举状态，可以用当前字节索引 index 和 length 推导字段阶段。另设 active 和 bad 分别表示帧已开始和帧已失效。
+
+| 变量 | 含义 |
+| --- | --- |
+| active | 已观察到合法的 CS 下降沿 |
+| bad | 已报告错误，停止消费本帧数据 |
+| bits / byte | 当前尚未完成的字节 |
+| index | 已接收的完整字节数量 |
+| length | 载荷字节数 |
+| check | 当前异或累计值 |
+| frame_ss / byte_ss | 帧起点与当前字节起点 |
+
+所有状态归属于单个解码器实例。每个 CS 下降沿清除帧状态，但不重新注册输出流。
+
+## 4. Python：定义通道与注释
+
+建立 spec_lesson/__init__.py 和 spec_lesson/pd.py，入口文件内容为 from .pd import Decoder。
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'spec_lesson'
+    name = 'Spec lesson'
+    longname = 'Teaching framed serial protocol'
+    desc = 'Decode command, length, payload and XOR checksum.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    options = ()
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+        {'id': 'cs', 'name': 'CS', 'desc': 'Active-low frame select'},
+    )
+    annotations = (
+        ('cmd', 'Command'), ('len', 'Length'), ('data', 'Payload'),
+        ('check', 'Checksum'), ('frame', 'Frame'), ('error', 'Error'),
+    )
+    annotation_rows = (
+        ('fields', 'Fields', (0, 1, 2, 3)),
+        ('frames', 'Frames', (4, 5)),
+    )
+```
+
+字段注释放在 Fields 行，整个帧的成功或错误注释放在 Frames 行。将规范中的字段表映射到注释类别比只输出原始十六进制更容易读懂。
+
+## 5. Python：初始化、开始帧与结束帧
+
+以下方法继续添加在 Decoder 类内部。
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out = None
+        self.active = False
+
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+
+    def begin_frame(self, t):
+        self.active = True
+        self.frame_ss = t
+        self.bits = self.byte = self.index = self.length = self.check = 0
+        self.bad = False
+
+    def emit(self, ss, es, cls, text):
+        self.put(ss, es, self.out, [cls, [text]])
+
+    def finish_frame(self, t):
+        if not self.bad:
+            if self.bits or self.index != self.length + 3:
+                self.emit(self.frame_ss, t, 5, 'Truncated frame')
+            else:
+                self.emit(self.frame_ss, t, 4, 'Frame OK')
+        self.active = False
+```
+
+完整帧需要 CMD、LEN、XOR 三个固定字节和 length 个数据字节。如果仅检查 checksum 而忽略总长度，可能把多余数据或半字节错误地判为有效。
+
+## 6. Python：把字段表写成代码
+
+```python
+    def accept_byte(self, ss, es, value):
+        i = self.index
+        self.index += 1
+        if i == 0:
+            self.emit(ss, es, 0, f'CMD: 0x{value:02X}')
+            self.check = value
+        elif i == 1:
+            self.length = value
+            self.emit(ss, es, 1, f'LEN: {value}')
+            self.check ^= value
+            if value > 4:
+                self.bad = True
+                self.emit(ss, es, 5, 'Invalid length')
+        elif i < 2 + self.length:
+            self.emit(ss, es, 2, f'DATA: 0x{value:02X}')
+            self.check ^= value
+        elif i == 2 + self.length:
+            self.emit(ss, es, 3, f'XOR: 0x{value:02X}')
+            if self.check != value:
+                self.bad = True
+                self.emit(ss, es, 5, 'Checksum mismatch')
+        else:
+            self.bad = True
+            self.emit(ss, es, 5, 'Extra byte')
+```
+
+这里先保存当前索引，再递增；因此第一个字节索引始终为零。异或累计值不包含收到的校验字节。长度为零时，第三个字节直接进入 XOR 分支。
+
+## 7. Python：实现时序等待
+
+```python
+    def decode(self):
+        self.wait({})
+        while True:
+            clk, data, cs = self.wait([{2: 'e'}, {0: 'r', 2: 'l'}])
+            t = self.samplenum
+            if self.matched & 1:
+                if cs:
+                    if self.active:
+                        self.finish_frame(t)
+                else:
+                    self.begin_frame(t)
+                continue
+            if not self.active or self.bad:
+                continue
+            if self.bits == 0:
+                self.byte_ss = t
+            self.byte = (self.byte << 1) | data
+            self.bits += 1
+            if self.bits == 8:
+                self.accept_byte(self.byte_ss, t, self.byte)
+                self.bits = self.byte = 0
+```
+
+第一个等待条件处理 CS 变化，第二个条件处理片选期间的 CLK 上升沿。先处理 CS，可以在接收不足八位时仍然识别帧结束。采集起始处 CS 已为低时，active 仍为 False，避免从未知字节边界开始解析。
+
+下载的 Python 模块包含完整实现，可直接导入 PXView。
+
+## 8. C：把规范映射到 API v4
+
+### 通道和状态
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { CLK, DATA, CS };
+enum { CMD, LEN, PAYLOAD, CHECK, FRAME, ERROR };
+
+typedef struct {
+    int out, active, bad;
+    unsigned bits, byte, index, length, check;
+    uint64_t frame_ss, byte_ss;
+} state;
+
+static struct srd_channel channels[] = {
+    {"clk","CLK","Clock",CLK,SRD_CHANNEL_SCLK,NULL},
+    {"data","DATA","Data",DATA,SRD_CHANNEL_SDATA,NULL},
+    {"cs","CS","Frame select",CS,SRD_CHANNEL_COMMON,NULL},
+};
+```
+
+在 C 中直接采用枚举避免硬编码索引。字段数最大为七个，不需要动态分配载荷缓冲区即可计算校验和。
+
+### 生命周期
+
+```c
+static void reset(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    *s = (state){.out = -1};
+}
+static void start(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (s)
+        s->out = c_reg_out(di, SRD_OUTPUT_ANN, "spec_lesson");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+```
+
+reset 只在首次调用时分配内存。复用实例时清空全部状态，destroy 负责释放。每个协议帧则由 begin_frame 单独重置。
+
+### 字段处理
+
+```c
+static void accept_byte(struct srd_decoder_inst *di, state *s,
+                        uint64_t ss, uint64_t es, unsigned value)
+{
+    char text[32];
+    unsigned i = s->index++;
+    if (i == 0) {
+        snprintf(text, sizeof(text), "CMD: 0x%02X", value);
+        c_put(di, ss, es, s->out, CMD, text);
+        s->check = value;
+    } else if (i == 1) {
+        s->length = value;
+        snprintf(text, sizeof(text), "LEN: %u", value);
+        c_put(di, ss, es, s->out, LEN, text);
+        s->check ^= value;
+        if (value > 4) {
+            s->bad = 1;
+            c_put(di, ss, es, s->out, ERROR, "Invalid length");
+        }
+    } else if (i < 2 + s->length) {
+        snprintf(text, sizeof(text), "DATA: 0x%02X", value);
+        c_put(di, ss, es, s->out, PAYLOAD, text);
+        s->check ^= value;
+    } else if (i == 2 + s->length) {
+        snprintf(text, sizeof(text), "XOR: 0x%02X", value);
+        c_put(di, ss, es, s->out, CHECK, text);
+        if (s->check != value) {
+            s->bad = 1;
+            c_put(di, ss, es, s->out, ERROR, "Checksum mismatch");
+        }
+    } else {
+        s->bad = 1;
+        c_put(di, ss, es, s->out, ERROR, "Extra byte");
+    }
+}
+```
+
+### 帧边界
+
+```c
+static void begin_frame(state *s, uint64_t t)
+{
+    s->active = 1;
+    s->frame_ss = t;
+    s->bad = 0;
+    s->bits = s->byte = s->index = s->length = s->check = 0;
+}
+
+static void finish_frame(struct srd_decoder_inst *di,
+                         state *s, uint64_t t)
+{
+    if (!s->bad) {
+        if (s->bits || s->index != s->length + 3)
+            c_put(di, s->frame_ss, t, s->out, ERROR, "Truncated frame");
+        else
+            c_put(di, s->frame_ss, t, s->out, FRAME, "Frame OK");
+    }
+    s->active = 0;
+}
+```
+
+### 采样循环
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK) return;
+    while (1) {
+        if (c_wait(di, CW_E(CS), CW_OR,
+                   CW_R(CLK), CW_L(CS), CW_END) != SRD_OK)
+            return;
+        uint64_t t = di_samplenum(di);
+        if (di_matched(di) & 1) {
+            if (c_pin(di, CS)) {
+                if (s->active) finish_frame(di, s, t);
+            } else begin_frame(s, t);
+            continue;
+        }
+        if (!s->active || s->bad) continue;
+        if (!s->bits) s->byte_ss = t;
+        s->byte = (s->byte << 1) | c_pin(di, DATA);
+        if (++s->bits == 8) {
+            accept_byte(di, s, s->byte_ss, t, s->byte);
+            s->bits = s->byte = 0;
+        }
+    }
+}
+```
+
+c_wait 非 SRD_OK 时返回，不能继续使用旧引脚数据。其余部分与 Python 的条件等待、匹配位掩码及状态转换对应。
+
+### 描述结构与导出
+
+```c
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "cmd", "Command"}, {"", "len", "Length"},
+    {"", "data", "Payload"}, {"", "check", "Checksum"},
+    {"", "frame", "Frame"}, {"", "error", "Error"},
+};
+static const int fields[] = {0, 1, 2, 3};
+static const int frames[] = {4, 5};
+static const struct srd_c_ann_row rows[] = {
+    {"fields", "Fields", fields, 4},
+    {"frames", "Frames", frames, 2},
+};
+
+C_DECODER_DEFINE(spec_lesson,
+    .id = "spec_lesson_c", .name = "Spec lesson (C)",
+    .longname = "Teaching framed serial protocol (C)",
+    .desc = "Decode command, length, payload and XOR checksum.",
+    .license = "gplv2+", .channels = channels, .num_channels = 3,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 6,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .state_size = sizeof(state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+)
+```
+
+完整文件 [spec_lesson_c.c](/spec_lesson_c.c) 可直接编译，参见 [C 解码器快速入门](/docs/decoders/c-decoder)。
+
+## 9. 验证：由规范生成测试波形
+
+使用 1 MHz 采样率，每个 CLK 周期 10 个采样点，前 5 个采样点为低，后 5 个为高。每个字节 80 个采样点，数据在上升沿前稳定。
+
+```python
+samples = [(0, 0, 1)] * 10
+samples.extend([(0, 0, 0)] * 10)
+for value in (0xA1, 0x02, 0x12, 0x34, 0x85):
+    for i in range(7, -1, -1):
+        bit = (value >> i) & 1
+        samples.extend([(0, bit, 0)] * 5)
+        samples.extend([(1, bit, 0)] * 5)
+samples.extend([(0, 0, 0)] * 5)
+samples.extend([(0, 0, 1)] * 10)
+```
+
+第一个字节的起止采样号为 25 与 95；帧起点为 10，终点为 425。测试脚本将每通道数据分别位打包成 input.bin，并写出 config.json 和 expected.json。
+
+| 场景 | 输入字节 | 预期 |
+| --- | --- | --- |
+| valid | A1 02 12 34 85 | Frame OK |
+| zero | A1 00 A1 | Frame OK |
+| bad_checksum | A1 01 12 00 | Checksum mismatch |
+| bad_length | A1 05 12 | Invalid length |
+| truncated | A1 02 12 | Truncated frame |
+| extra | A1 00 A1 55 | Extra byte |
+| partial_bits | A1 00 加四位 | Truncated frame |
+| capture_cut | A1 00 A1，CS 未释放 | 无 Frame OK |
+| recovery | 错误长度帧后接正常帧 | 错误与正常结果独立 |
+
+不要仅测试一个正确帧；错误长度、截断和恢复测试可以揭示状态机是否正确同步。
+
+## 10. 编译、导入与运行
+
+在独立目录 LESSONS 中解压 [Python ZIP](/spec_lesson_python.zip)，并放入 [C 源码](/spec_lesson_c.c) 和 [测试脚本](/spec_lesson_test.py)。在源码仓库根目录的 Windows UCRT64 Bash 中运行：
+
+```bash
+LESSONS=/path/to/lessons
+python "$LESSONS/spec_lesson_test.py"
+for case in "$LESSONS"/spec_cases/*; do
+  PY_DECODERS_PATH="$LESSONS" ./build.dir/decoder_test.exe \
+    -d spec_lesson -t "$case" --python || exit 1
+done
+```
+
+C 测试使用独立 DLL，不需要修改主工程 CMake：
+
+```bash
+python "$LESSONS/spec_lesson_test.py" --c
+mkdir -p "$LESSONS/c_modules"
+gcc -std=c11 -shared -DSRD_C_DECODER_DLL \
+  -Ilibsigrokdecode -Icommon \
+  "$LESSONS/spec_lesson_c.c" libsigrokdecode/c_decoder_api.c \
+  -o "$LESSONS/c_modules/libspec_lesson_c.dll" $(pkg-config --cflags --libs glib-2.0)
+for case in "$LESSONS"/spec_cases_c/*; do
+  C_DECODERS_PATH="$LESSONS/c_modules" ./build.dir/decoder_test.exe \
+    -d spec_lesson_c -t "$case" || exit 1
+done
+```
+
+Python 与 C 各九项测试全部 PASS。实际使用时导入 Python 模块或按 C 模块加载规则安装 DLL，添加 Spec lesson 并映射 CLK、DATA、CS。观察 Fields 与 Frames 两个显示行。
+
+## 11. 将方法应用到真实数据手册
+
+先用纸面字段表确定协议版本、信号、帧界限、位序、有效值和校验；将每条规则绑定到一个实现函数与至少一个测试。对于多层协议，可以把已验证的底层字节事件交给上层，见 [多层协议堆叠](/docs/decoders/stacking)。
+
+例如从真实传感器的 I²C 寄存器表开发上层解码器时，不必重新实现 SCL/SDA 采样，而应先确认下层的地址与数据事件契约，再实现寄存器地址、读写方向、数值转换及异常恢复。
+
+### 开发检查表
+
+| 规范条款 | 实现位置 | 验证方法 |
+| --- | --- | --- |
+| CS 边界 | begin_frame / finish_frame | 截断、连续帧 |
+| MSB first | decode 位组装 | 0x96 等非对称位序 |
+| 长度限制 | accept_byte | LEN=0、LEN=5 |
+| XOR 校验 | accept_byte | 正确和错误校验 |
+| 错误恢复 | bad 与 begin_frame | recovery |
+| 注释范围 | byte_ss / frame_ss | expected.json |
+
+继续阅读 [测试与验证](/docs/decoders/testing) 和 [UART](/docs/decoders/uart-lab)、[SPI](/docs/decoders/spi-lab)、[I²C](/docs/decoders/i2c-lab) 实战，使用相同的方法开发新的协议。

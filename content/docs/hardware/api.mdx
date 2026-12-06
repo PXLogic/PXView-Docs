@@ -1,0 +1,121 @@
+---
+title: libsigrok 驱动 API 参考
+description: 公共接口、驱动回调、配置键、设备资源及会话数据包。
+---
+
+## 公共 API 与内部 API
+
+公共接口定义在 libsigrok/include/libsigrok/proto.h，结构体和枚举定义在 libsigrok.h；驱动内部辅助函数定义在 src/libsigrok-internal.h。驱动随当前项目构建，不是独立 DLL 插件 ABI。
+
+## 初始化与扫描
+
+```c
+int sr_driver_init(struct sr_context *ctx, struct sr_dev_driver *driver);
+GSList *sr_driver_scan(struct sr_dev_driver *driver, GSList *options);
+GSList *std_scan_complete(struct sr_dev_driver *di, GSList *devices);
+```
+
+前两项用于应用调用驱动，std_scan_complete 用于驱动实现 scan。options 是 sr_config 链表，devices 是 sr_dev_inst 链表。std_scan_complete 设置 driver 并登记实例。
+
+## 设备和通道
+
+```c
+struct sr_channel *sr_channel_new(struct sr_dev_inst *sdi,
+    int index, int type, gboolean enabled, const char *name);
+int std_dev_clear_with_callback(const struct sr_dev_driver *driver,
+    std_dev_clear_callback clear_private);
+```
+
+index 是通道标识；逻辑通道使用 SR_CHANNEL_LOGIC。clear_private 释放私有结构内部资源，标准函数释放 sdi->priv 本身。
+
+## 配置公共接口
+
+```c
+int sr_config_get(const struct sr_dev_driver *driver,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg,
+    uint32_t key, GVariant **data);
+int sr_config_set(const struct sr_dev_inst *sdi,
+    const struct sr_channel_group *cg, uint32_t key, GVariant *data);
+int sr_config_list(const struct sr_dev_driver *driver,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg,
+    uint32_t key, GVariant **data);
+```
+
+cg 为 NULL 表示设备级配置。GET 与 LIST 返回 GVariant，调用者按接口所有权规则释放；SET 传入与配置键匹配的类型。公共入口会检查驱动能力声明。
+
+驱动回调自身采用不同的参数顺序：
+
+```c
+int config_get(uint32_t key, GVariant **data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+int config_set(uint32_t key, GVariant *data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+int config_list(uint32_t key, GVariant **data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+```
+
+| 键 | 类型或用途 |
+| --- | --- |
+| SR_CONF_SAMPLERATE | uint64，Hz |
+| SR_CONF_LIMIT_SAMPLES | uint64，样本数 |
+| SR_CONF_CAPTURE_RATIO | uint64，百分比 |
+| SR_CONF_CONN | string |
+| SR_CONF_DEVICE_OPTIONS | 查询驱动或设备的能力列表 |
+| SR_CONF_SCAN_OPTIONS | 查询扫描参数 |
+| SR_CONF_TRIGGER_MATCH | 触发匹配类型列表 |
+
+例如：
+
+```c
+case SR_CONF_SAMPLERATE:
+    *data = g_variant_new_uint64(devc->samplerate);
+    return SR_OK;
+```
+
+更多配置实现见[设备配置与通道](/docs/hardware/configuration)。
+
+## 会话公共 API
+
+```c
+int sr_session_start(struct sr_session *session);
+int sr_session_run(struct sr_session *session);
+int sr_session_stop(struct sr_session *session);
+int sr_session_is_running(struct sr_session *session);
+```
+
+应用创建会话、加入设备、配置回调后启动采集并运行事件循环。驱动实现 dev_acquisition_start 和 dev_acquisition_stop；驱动内部不应递归启动整个会话。
+
+## 驱动事件源与数据发送
+
+```c
+int sr_session_source_add(struct sr_session *session, int fd,
+    int events, int timeout, sr_receive_data_callback cb, void *cb_data);
+int sr_session_send(const struct sr_dev_inst *sdi,
+    const struct sr_datafeed_packet *packet);
+int sr_dev_acquisition_stop(struct sr_dev_inst *sdi);
+```
+
+定时事件源可参考 demo 的 fd = -1、events = 0、timeout = 25 ms。回调收到 fd、revents 与 cb_data；返回 G_SOURCE_CONTINUE 保留事件源，G_SOURCE_REMOVE 结束事件源。
+
+| 辅助函数 | 用途 |
+| --- | --- |
+| std_session_send_df_header | 开始数据流 |
+| std_session_send_df_trigger | 通知触发 |
+| std_session_send_df_end | 结束数据流 |
+| sr_session_trigger_get | 取得触发配置 |
+| std_gvar_samplerates | 生成采样率列表 |
+| STD_CONFIG_LIST | 生成能力列表 |
+
+## 逻辑数据包
+
+sr_datafeed_logic 包含 length、unitsize、block_bytes、format 和 data。SPLIT 按采样时刻排列；CROSS 按通道块排列，默认块宽为 8 字节。数据有效期至少覆盖发送调用。
+
+详见[采集生命周期与数据格式](/docs/hardware/datafeed)，可通过[位布局测试脚本](/driver-labs/verify_samples.py)验证两种布局。
+
+## 错误值
+
+SR_OK 表示成功，SR_ERR_ARG 表示参数不正确，SR_ERR_NA 表示不支持，SR_ERR_MALLOC 表示内存分配失败，SR_ERR 表示一般错误。使用相应错误值，不应把 libusb 的负错误码直接当成 libsigrok 错误码。
+
+## 真实实现
+
+阅读 libsigrok/src/std.c、hwdriver.c、session.c，以及 demo、fx2lafw、wch-ch32h417 的 api.c。以上签名对应当前仓库头文件。

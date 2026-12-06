@@ -1,0 +1,155 @@
+---
+title: 协议状态机
+description: 从位采样到帧边界和错误恢复。
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { ByteLesson } from '@/components/decoder-learning';
+
+一个通信协议通常由若干阶段组成：等待帧开始、接收字段、校验、输出并恢复到等待状态。
+
+<Mermaid chart={"flowchart TD\n A[IDLE] -->|开始条件| B[DATA]\n B -->|继续采样| B\n B -->|字段完整| C[CHECK]\n C -->|通过| D[输出帧]\n C -->|失败| E[错误注释]\n D --> A\n E --> A"} />
+
+<ByteLesson />
+
+## 将状态落实到代码
+
+先确定每个状态所等待的事件。接收到一位时更新位计数和累积值；收到八位才输出字节。帧结束时清除本帧状态，不应清除整个实例的输出注册。
+
+对于带校验的协议，将校验失败与正常帧分开处理。无论成功还是失败，均要能够重新找到下一帧的开始条件。
+
+## 练习
+
+修改位序，比较相同输入的结果；再考虑只收到七位时是否应产生完整字节。进入[串行字节实战](/docs/decoders/serial-byte)实现该过程。
+
+
+## 实例：带片选的八位串行协议
+
+定义一个教学协议：CS 低有效，CLK 上升沿采样 DATA，MSB first。CS 释放时丢弃不足八位的字节并报告错误。三个内部通道分别是 CLK=0、DATA=1、CS=2。
+
+| 状态 | 事件 | 动作 |
+| --- | --- | --- |
+| IDLE | CS 下降 | 清零计数，进入 DATA |
+| DATA | CLK 上升且 CS 低 | 读取一位 |
+| DATA | 收到八位 | 输出字节，继续 DATA |
+| DATA | CS 上升 | 若有残缺字节则报告错误，返回 IDLE |
+
+## Python 实现
+
+下面是放入 Decoder 类的核心 decode 方法，假定 start 已注册 self.out_ann，注释类别 0 表示 Data，1 表示 Error。
+
+```python
+def decode(self):
+    clk, data, cs = self.wait({})
+    active = cs == 0
+    count = value = 0
+    ss = 0
+
+    while True:
+        clk, data, cs = self.wait([
+            {2: 'e'},
+            {0: 'r', 2: 'l'},
+        ])
+        if self.matched & 1:
+            if cs and count:
+                self.put(ss, self.samplenum, self.out_ann,
+                         [1, ['Partial byte']])
+            active = cs == 0
+            count = value = 0
+            continue
+
+        if not active:
+            continue
+        if count == 0:
+            ss = self.samplenum
+        value = (value << 1) | data
+        count += 1
+
+        if count == 8:
+            self.put(ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{value:02X}']])
+            count = value = 0
+```
+
+## C 实现
+
+假定 out_ann 已注册并传入以下辅助函数；它可由描述结构的 decode 回调调用。
+
+```c
+static void decode_bytes(struct srd_decoder_inst *di, int out_ann)
+{
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK)
+        return;
+
+    int active = c_pin(di, 2) == 0;
+    unsigned count = 0, value = 0;
+    uint64_t ss = 0;
+
+    while (1) {
+        if (c_wait(di, CW_E(2), CW_OR,
+                       CW_R(0), CW_L(2), CW_END) != SRD_OK)
+            return;
+
+        if (di_matched(di) & 1) {
+            int cs = c_pin(di, 2);
+            if (cs && count)
+                c_put(di, ss, di_samplenum(di), out_ann,
+                      1, "Partial byte");
+            active = cs == 0;
+            count = value = 0;
+            continue;
+        }
+
+        if (!active)
+            continue;
+        if (!count)
+            ss = di_samplenum(di);
+        value = (value << 1) | c_pin(di, 1);
+
+        if (++count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", value);
+            c_put(di, ss, di_samplenum(di), out_ann, 0, text);
+            count = value = 0;
+        }
+    }
+}
+```
+
+在同一采样点发生多个事件时，片选优先，避免错误地把释放片选时的时钟边沿当成有效位。
+
+## 手工跟踪状态
+
+输入序列 00101010，MSB first：
+
+| 已接收位数 | 累积值 | 动作 |
+| --- | --- | --- |
+| 1 | 0x00 | 继续 |
+| 2 | 0x00 | 继续 |
+| 3 | 0x01 | 继续 |
+| 4 | 0x02 | 继续 |
+| 5 | 0x05 | 继续 |
+| 6 | 0x0A | 继续 |
+| 7 | 0x15 | 继续 |
+| 8 | 0x2A | 输出并清零 |
+
+若只接收前三位就释放 CS，应输出 Partial byte，不应输出 0x01 作为正常字节。随后下一次 CS 下降重新开始接收。
+
+## 校验与恢复
+
+将校验设计成独立步骤。例如八位数据的偶校验需要数据中 1 的个数加上校验位后为偶数。Python 可以用 bin(value).count('1')，C 可逐位异或：
+
+```python
+valid = (bin(value).count('1') + parity_bit) % 2 == 0
+```
+
+```c
+unsigned parity = 0;
+for (unsigned i = 0; i < 8; ++i)
+    parity ^= (value >> i) & 1u;
+int valid = parity == parity_bit;
+```
+
+仅在接收完整数据和校验位后判断。错误帧应产生独立注释，并恢复到可识别下一帧的状态。
+
+继续阅读 [SPI 解码实战](/docs/decoders/spi-lab) 的完整 Python/C 代码，理解如何把该状态机扩展到四种时钟模式和两种位序。

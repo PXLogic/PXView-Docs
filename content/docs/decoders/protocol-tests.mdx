@@ -1,0 +1,70 @@
+---
+title: 协议实战测试
+description: 使用合成信号验证 UART、SPI 和 I²C 教学模块。
+---
+
+## 准备测试目录
+
+下载 [UART](/uart_lesson.zip)、[SPI](/spi_lesson.zip)、[I²C](/i2c_lesson.zip) 和 [测试生成脚本](/protocol_lesson_test.py)。将三个 ZIP 解压到同一个独立目录，保持各自的模块文件夹。
+
+```text
+lessons/
+  uart_lesson/
+  spi_lesson/
+  i2c_lesson/
+  protocol_lesson_test.py
+```
+
+执行 python protocol_lesson_test.py，将生成 cases 目录。每个案例含 config.json、input.bin、expected.json，预期值由信号生成规则计算。
+
+## 使用实际解码引擎
+
+在 PXView 源码仓库根目录，确保已按[测试与验证](/docs/decoders/testing)构建 decoder_test。以下为 Windows Bash 示例，将路径换为刚才的目录：
+
+```bash
+LESSONS=/path/to/lessons
+export PY_DECODERS_PATH="$LESSONS"
+./build.dir/decoder_test.exe -d uart_lesson \
+  -t "$LESSONS/cases/uart_lesson_ok" --python
+./build.dir/decoder_test.exe -d spi_lesson \
+  -t "$LESSONS/cases/spi_lesson_01_msb" --python
+./build.dir/decoder_test.exe -d i2c_lesson \
+  -t "$LESSONS/cases/i2c_lesson" --python
+```
+
+## 测试矩阵
+
+| 协议 | 场景 | 结果 |
+| --- | --- | --- |
+| UART | 正常 8N1、错误停止位 | 2 PASS |
+| SPI | 四种模式 × 两种位序 | 8 PASS |
+| I²C | 地址、ACK、数据、NACK、STOP | 1 PASS |
+
+每项测试比较采样区间、注释类别和文本。继续增加连续帧、截断帧、重复 START、片选提前释放和非整数位宽等案例，可逐步覆盖更多边界条件。
+
+## 从教学到产品
+
+三个教学模块聚焦可理解的最小协议实现。将它们用于学习状态机与测试方法，再参考仓库完整 UART、SPI、I²C 解码器进行高级开发。
+
+## 原生 C 版本测试
+
+下载 [UART C](/uart_lesson_c.c)、[SPI C](/spi_lesson_c.c)、[I²C C](/i2c_lesson_c.c)，将源码放入 LESSONS 目录。生成 C 配置：
+
+```bash
+python "$LESSONS/protocol_lesson_test.py" --c
+```
+
+在源码仓库根目录的 Windows UCRT64 Bash 中独立编译，不需要修改主工程 CMake：
+
+```bash
+mkdir -p "$LESSONS/c_modules"
+for id in uart_lesson_c spi_lesson_c i2c_lesson_c; do
+  gcc -std=c11 -shared -DSRD_C_DECODER_DLL     -Ilibsigrokdecode -Icommon     "$LESSONS/$id.c" libsigrokdecode/c_decoder_api.c     -o "$LESSONS/c_modules/lib$id.dll" $(pkg-config --cflags --libs glib-2.0)
+done
+export C_DECODERS_PATH="$LESSONS/c_modules"
+./build.dir/decoder_test.exe -d uart_lesson_c -t "$LESSONS/cases_c/uart_lesson_ok"
+./build.dir/decoder_test.exe -d spi_lesson_c -t "$LESSONS/cases_c/spi_lesson_01_msb"
+./build.dir/decoder_test.exe -d i2c_lesson_c -t "$LESSONS/cases_c/i2c_lesson"
+```
+
+C 与 Python 版本各通过 11 项测试；采样区间、注释类别及文本均与预期匹配。

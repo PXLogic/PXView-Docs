@@ -1,0 +1,22 @@
+---
+title: Buffer 与 Stream 采集
+description: 理解有限采集、连续数据流、硬件缓存与主机带宽。
+---
+
+import { CaptureLesson } from '@/components/hardware-learning';
+
+<CaptureLesson />
+
+## Buffer
+
+有限采集具有确定的样本上限。设备可能先将数据写入硬件 RAM，再上传至主机；也可能边采边传，达到限制后结束。具体机制取决于硬件。
+
+## Stream
+
+数据在采集中持续传向主机，长期吞吐量必须覆盖采样数据的产生速率。PXView 的采集和显示窗口由 Core 管理，驱动应按其声明的采集模式和限制交付数据。
+
+## 动手比较
+
+以 Demo 分别运行 Buffer 和 Stream。Buffer 使用有限样本设置并等待完成；Stream 启动后观察持续更新，然后主动停止。记录是否正常收到 END，以及重复启动是否从新计数开始。
+
+开发者可查看 demo/api.c 中 SR_CONF_OPERATION_MODE 对应的 Buffer Mode 与 Stream Mode 字符串，以及 pxlogic 驱动的实际模式实现。不要将某个设备的专用模式强加给所有上游设备。

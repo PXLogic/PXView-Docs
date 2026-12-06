@@ -1,0 +1,264 @@
+---
+title: "Python 解码器开发"
+description: "从零编写、导入、配置和测试上游 API 3 Python 协议解码器"
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+PXView 的 libsigrokdecode 兼容上游 Python 解码器 API 3。Python 解码器由引擎内嵌的解释器加载，不需要编译 DLL，也不需要把已有 Python 协议转换为 C。
+
+本章从零编写一个脉宽测量解码器 pulse_demo，再介绍配置选项、采样率、协议堆叠和测试方法。可下载 [完整 Python 模块 ZIP](/pulse_demo_python.zip)。
+
+## 1. 准备目录
+
+在独立工作目录建立如下结构：
+
+```text
+pulse_demo/
+  __init__.py
+  pd.py
+```
+
+如果希望将解码器纳入项目源码，目录位于 libsigrokdecode/decoders/pulse_demo/。仅为自己使用时，可以通过 PXView 协议解码面板导入这个目录，无需修改主工程。
+
+sigrokdecode 是解码引擎提供的 Python 模块，不是普通 pip 包。直接运行 pd.py 并不能启动协议解码，因为采样输入、等待条件、输出回调由引擎提供。
+
+## 2. 定义协议行为
+
+本例只有一个 DATA 输入。上升沿开始脉冲，下降沿结束脉冲，输出高电平持续的采样点数。
+
+```text
+DATA  ________|‾‾‾‾‾|________|‾‾‾‾‾‾‾|_____|‾‾...
+sample       100   125      160     200   240
+annotation   [25 samples]   [40 samples]   (无)
+```
+
+<Mermaid chart={"flowchart TD\n A[等待上升沿] --> B[保存起点 ss]\n B --> C[等待下降沿]\n C --> D[保存终点 es]\n D --> E[输出 es - ss]\n E --> A"} />
+
+采集开始时已经为高电平的残缺脉冲不计入；结束时没有下降沿的脉冲也不输出。
+
+## 3. 编写模块入口
+
+__init__.py 的作用是向加载器导出 Decoder 类：
+
+```python title="__init__.py"
+"""Educational pulse width decoder."""
+from .pd import Decoder
+```
+
+## 4. 编写类属性
+
+在 pd.py 中导入引擎模块，并定义协议描述。这些属性由引擎加载时读取，用来生成解码器列表、通道配置和参数界面。
+
+```python title="pd.py"
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'pulse_demo'
+    name = 'Pulse demo'
+    longname = 'High pulse width demo'
+    desc = 'Measure high pulse width in samples.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+```
+
+| 属性 | 作用 |
+| --- | --- |
+| api_version | Python PD 接口版本 3 |
+| id | 唯一协议 ID，用于查询、添加和堆叠 |
+| name / longname | 短名称及完整名称 |
+| desc | 协议用途说明 |
+| license | 源码许可证 |
+| inputs | 原始采样或下层协议名称 |
+| outputs | 提供给上层解码器的协议名称 |
+| tags | 解码器分类 |
+
+后续步骤中的类属性与方法均继续放在 Decoder 类内，保持四空格缩进。
+
+## 5. 定义输入通道和显示行
+
+```python
+    channels = (
+        {'id': 'data', 'name': 'Data', 'desc': 'Pulse input'},
+    )
+    annotations = (('width', 'Width'),)
+    annotation_rows = (('width', 'Width', (0,)),)
+```
+
+channels 中的顺序决定内部通道编号，本例 Data 为 0。硬件通道由用户在界面映射，不应在代码中写死。
+
+annotations 的下标决定注释类别编号；annotation_rows 把类别分配到显示行。本例仅有类别 0 和一个 Width 行。单元素元组必须保留逗号。
+
+## 6. 初始化状态与输出
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out_ann = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+每个解码器实例独立保存状态。reset 用于重置状态，start 注册本次执行所需的输出流。register 返回的输出 ID 不等于注释类别编号。
+
+## 7. 实现 decode
+
+```python
+    def decode(self):
+        while True:
+            self.wait({0: 'r'})
+            ss = self.samplenum
+            self.wait({0: 'f'})
+            es = self.samplenum
+            if es > ss:
+                self.put(ss, es, self.out_ann,
+                         [0, [str(es - ss) + ' samples']])
+```
+
+self.wait 等待输入条件并返回匹配时的各通道电平；self.samplenum 保存绝对采样号。self.put 的四个参数是起点、终点、输出 ID 和数据。对于 OUTPUT_ANN，数据由注释类别编号及文本列表组成。
+
+完成以上各段即可得到完整模块。下载 [pulse_demo_python.zip](/pulse_demo_python.zip) 可直接核对两个文件。
+
+## 8. 导入 PXView 并使用
+
+1. 解压模块 ZIP，保留 pulse_demo 文件夹及其中两个 Python 文件。
+2. 在 PXView 的协议解码面板打开用户解码器菜单，选择导入用户解码器。
+3. 选择 pulse_demo 文件夹，软件复制至用户解码器目录并重新扫描。
+4. 在 User 分类或搜索框查找 Pulse demo，添加解码器。
+5. 将 Data 绑定到采集信号所在的逻辑通道。
+6. 采集或打开包含脉冲的波形，查看 Width 注释。
+
+修改代码后可使用重新扫描功能；如果已经加载的模块仍使用旧代码，重新启动 PXView。用户目录可通过菜单打开，不需要猜测系统路径。
+
+## 9. 常用 API：条件等待
+
+```python
+self.wait({0: 'r'})              # 上升沿
+self.wait({0: 'f'})              # 下降沿
+self.wait({0: 'e'})              # 任意边沿
+self.wait({0: 'h'})              # 高电平
+self.wait({0: 'l'})              # 低电平
+self.wait({0: 'n'})              # 无边沿
+self.wait({'skip': 100})         # 等待采样点数
+self.wait({0: 'h', 1: 'f'})     # AND
+self.wait([{0: 'r'}, {1: 'f'}])  # OR
+```
+
+一个字典中的条件必须同时满足；列表中的各组条件按 OR 匹配。当前 PXView 使用 self.matched 位掩码表示匹配组，例如：
+
+```python
+pins = self.wait([{0: 'r'}, {1: 'f'}])
+if self.matched & (1 << 0):
+    # 第 0 组匹配
+    pass
+if self.matched & (1 << 1):
+    # 第 1 组匹配
+    pass
+```
+
+同一采样点可能满足多个条件。wait 返回的是通道电平，而不是采样号。不要使用 time.sleep() 代替采样等待，也不要捕获并吞掉引擎的终止异常。
+
+## 10. 增加采样率与用户配置
+
+以下是对入门示例的可选扩展，不需要改动下载包即可学习。采样率通过 metadata 回调接收：
+
+```python
+    def metadata(self, key, value):
+        if key == srd.SRD_CONF_SAMPLERATE:
+            self.samplerate = value
+```
+
+在 reset 中初始化 self.samplerate = None。输出时间时，先确认采样率有效，再计算 (es - ss) / self.samplerate，结果单位为秒。
+
+如果需要让用户选择高脉冲或低脉冲，增加类属性：
+
+```python
+    options = (
+        {'id': 'polarity', 'desc': 'Pulse polarity',
+         'default': 'high', 'values': ('high', 'low')},
+    )
+```
+
+在 start 中读取 self.options['polarity']，决定起止边沿：
+
+```python
+        self.begin_edge, self.end_edge = (
+            ('r', 'f') if self.options['polarity'] == 'high'
+            else ('f', 'r')
+        )
+```
+
+随后将 decode 中两个固定边沿替换为 self.begin_edge 与 self.end_edge。选项还支持整数、浮点数及字符串默认值；values 用于枚举选项。
+
+## 11. 可选通道与多通道协议
+
+例如时钟、数据是必选通道，片选是可选通道：
+
+```python
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    optional_channels = (
+        {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+    )
+```
+
+在 start 或 decode 中用 self.has_channel(2) 判断 CS 是否映射。等待时钟上升沿后，使用 `clk, data, cs = self.wait({0: 'r'})` 获取通道值，再按位序组装数据。不要把未映射通道的占位值当作有效逻辑电平。
+
+## 12. 输出类型与协议堆叠
+
+| 输出类型 | 数据用途 |
+| --- | --- |
+| OUTPUT_ANN | 波形注释 |
+| OUTPUT_PYTHON | 传给上层解码器的 Python 对象 |
+| OUTPUT_BINARY | 二进制文件或字节流 |
+| OUTPUT_META | 数值统计或元数据 |
+
+注释可提供从长到短的文本变体，便于不同缩放级别显示：
+
+```python
+self.put(ss, es, self.out_ann, [0, ['Data: 0x2A', '0x2A', '2A']])
+```
+
+协议输出与显示注释不同。若下层声明 outputs = ['demo_bus']，在 start 中注册 self.out_proto = self.register(srd.OUTPUT_PYTHON)，则可输出：
+
+```python
+self.put(ss, es, self.out_proto, ['DATA', 0x2A])
+```
+
+上层声明 inputs = ['demo_bus']，使用 decode(self, ss, es, data) 接收协议对象，按约定解析命令与字段。具体堆叠方式见[协议堆叠](/docs/decoders/stacking)。
+
+## 13. 自动化测试
+
+使用 [测试数据生成脚本](/pulse_demo_test.py) 准备 256 个采样点的测试案例。运行以下命令，生成 Python 版的 config.json、input.bin 和 expected.json：
+
+```bash
+python pulse_demo_test.py --python
+```
+
+将 ZIP 解压至一个独立目录，确保该目录直接包含 pulse_demo 文件夹。设置 PY_DECODERS_PATH 指向该目录（不是 pulse_demo 文件夹本身）。
+
+在项目根目录的 Bash 中执行：
+
+```bash
+PY_DECODERS_PATH=/path/to/python-modules \
+  ./build.dir/decoder_test.exe -d pulse_demo \
+  -t /path/to/case --python
+```
+
+预期输出：
+
+| 采样区间 | 文本 |
+| --- | --- |
+| 100–125 | 25 samples |
+| 160–200 | 40 samples |
+| 240–255 | 无完整注释 |
+
+该示例使用 decoder_test.exe 验证：256 个采样点、2 条注释，PASS。Python 与 C 版使用相同的波形及预期注释，仅配置中的解码器 ID 不同。继续阅读[测试与验证](/docs/decoders/testing)、[从协议规范开发](/docs/decoders/from-spec)和[解码器查询](/docs/reference/decoder-schema)。

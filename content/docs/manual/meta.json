@@ -1,0 +1,22 @@
+{
+  "title": "基础用户手册",
+  "pages": [
+    "index",
+    "installation",
+    "theme",
+    "connection",
+    "first-capture",
+    "capture-modes",
+    "threshold",
+    "trigger",
+    "filter-clock-pwm",
+    "glitch-filter",
+    "sample-rate",
+    "channels",
+    "measurement",
+    "decode",
+    "waveform-copy",
+    "files-export",
+    "disk-filter"
+  ]
+}

@@ -1,0 +1,31 @@
+---
+title: "解码器编译与加载"
+description: "注册 C 解码器并遵循项目构建规则"
+---
+
+## 注册
+
+在 libsigrokdecode/c_decoders/ 新增解码器源码后，将目标加入 CMake/decoders.cmake 的 C_DECODERS 清单。
+
+## 构建
+
+以下命令在源码仓库根目录的 Bash 环境执行。项目要求所有 build/ 下的 Ninja 构建通过 build_locked.sh，避免并发损坏依赖数据库。
+
+```bash
+bash build_locked.sh
+```
+
+如果修改了 CMake/decoders.cmake，需要先按仓库 AGENTS.md 重新配置，然后可针对单个目标构建，例如：
+
+```bash
+cd build
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=RELEASE -DCMAKE_INSTALL_PREFIX=../install.dir
+cd ..
+bash build_locked.sh --no-install decoder_dp_aux_c
+```
+
+单目标示例不执行安装。需要在应用中验证时，按项目规则完成安装并重新启动软件，确认解码器可见。
+
+不要使用裸 ninja 构建。build_incremental.sh 和 build_incremental.cmd 会启动应用，不适合仅编译场景。
+
+

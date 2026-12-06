@@ -1,0 +1,55 @@
+---
+title: 异步传输与触发
+description: 构建持续采集、数据回调与正确的停止流程。
+---
+
+## 异步传输模型
+
+libusb_alloc_transfer 创建传输对象，libusb_fill_bulk_transfer 填充端点、缓冲区、回调与超时，libusb_submit_transfer 提交请求。事件循环负责派发传输完成回调。
+
+fx2lafw/protocol.c 的多传输管线是典型参考；CH32H417 将 USB 传输管理拆入 ch32_usb.c。
+
+```c
+/* 单个传输槽的提交片段；buf 和 context 由采集上下文拥有。 */
+struct libusb_transfer *t = libusb_alloc_transfer(0);
+if (!t)
+    return SR_ERR_MALLOC;
+libusb_fill_bulk_transfer(t, handle, endpoint, buf, capacity,
+    receive_transfer, context, timeout_ms);
+if (libusb_submit_transfer(t) != LIBUSB_SUCCESS) {
+    libusb_free_transfer(t);
+    return SR_ERR;
+}
+```
+
+回调中根据 transfer->status 区分完成、取消、超时、拔出及其他错误。完成后只处理 actual_length 字节；运行状态允许时再提交。终止状态下不重新提交。
+
+## 采集停止
+
+停止不是立即释放所有传输。正确顺序是标记停止、取消已提交请求、继续处理取消完成回调、确认所有在途请求退出，再释放 transfer 和缓冲区，移除会话事件源并发送 END。
+
+libusb_cancel_transfer 是异步操作。取消请求返回后，缓冲区仍可能被回调访问。拔线、部分提交失败与用户中途停止应走统一的资源清理流程。
+
+## 事件处理与线程
+
+使用现有驱动的事件集成路径，例如 usb_source_add，或相应驱动中的 libusb 事件线程。不要为同一上下文随意创建额外事件循环，也不要在完成回调内部阻塞等待该回调自身退出。
+
+跨线程共享的运行状态、传输数量与停止请求需要一致的同步机制。CH32H417 使用状态检查回调，将线程提出的停止请求交给会话路径处理。
+
+## 软件触发与硬件触发
+
+软触发检查采样数据中的高低电平或边沿。demo 驱动使用 sr_session_trigger_get 与 soft_trigger_logic_new 创建软触发状态。硬件触发则由固件完成匹配，驱动读取实际触发位置。
+
+| 术语 | 含义 |
+| --- | --- |
+| 预触发 | 触发发生前保留的样本 |
+| 触发位置 | 触发在捕获记录中的样本索引 |
+| 后触发 | 触发后继续采集的样本 |
+
+触发通知必须与实际数据的位置一致，不能把 USB 回调到达时间当作硬件触发时间。
+
+## 带宽估算
+
+对于未压缩的固定 16 通道、100 MSa/s 数据，理论数据量为 100,000,000 × 2 = 200 MB/s，不含 USB 开销。采样率与启用通道数量共同决定传输需求；设备缓存、数据布局、USB 控制器及系统调度都会影响持续吞吐。
+
+测试时应从较低速率开始，再逐步提高采样率、通道数量和持续采集时间，使用已知周期信号验证样本完整性。

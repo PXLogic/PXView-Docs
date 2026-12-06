@@ -1,0 +1,243 @@
+---
+title: 驱动架构与设备兼容性
+description: 了解 libsigrok、libusb、PXLogic 原生驱动和兼容逻辑分析仪。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+PXView 以 libsigrok 为硬件抽象层，以 libusb 实现 USB 设备通信。在原生支持 PXLogic 系列的同时，也复用 sigrok 上游驱动，并集成 Sipeed、CH32H417 等逻辑分析仪的驱动。
+
+## libsigrok：统一的硬件驱动架构
+
+[libsigrok](https://sigrok.org/wiki/Libsigrok) 是 sigrok 项目的核心采集库，负责设备发现、连接、通道配置、采样参数、采集控制与数据传输。
+
+PXView 将早期 DSView 分支的采集层迁移至上游 libsigrok 0.6.0 技术基础，将 PXLogic 驱动移植到统一驱动体系中，并通过标准 sr_* 接口完成设备操作。PXView Core 中的 DeviceAgent 封装设备访问，桌面界面和自动化接口共享核心采集能力。
+
+<Mermaid chart={`flowchart TD
+    A["桌面界面 / CLI / Python / MCP"] --> B["PXView Core"]
+    B --> C["DeviceAgent：统一设备控制"]
+    C --> D["libsigrok：设备发现与采集"]
+    D --> E["PXLogic 原生驱动"]
+    D --> F["第三方逻辑分析仪驱动"]
+    D --> G["Demo 虚拟设备"]
+    E --> H["libusb"]
+    F --> H
+    H --> I["USB 逻辑分析仪"]
+    D --> J["采集数据"]
+    J --> K["波形显示、测量与协议解码"]
+`} />
+
+各驱动负责处理设备自身的通信协议、配置命令和数据格式，并将采集结果转换为 libsigrok 统一的数据流。PXView 无需针对每一种逻辑分析仪重新实现整套波形显示与解码界面。
+
+## libusb：跨平台 USB 通信
+
+[libusb](https://libusb.info/) 是跨平台 USB 用户态通信库。对于使用 libusb 的设备驱动，其主要职责包括枚举 USB 设备、读取设备描述符、打开设备并声明接口、提交控制及数据传输请求，以及处理异步传输完成事件。
+
+高速逻辑分析仪需要连续接收大量采样数据。驱动可通过异步传输队列持续提交请求，在完成回调中处理数据并重新提交传输，以减少采集间断。具体带宽取决于设备、USB 控制器、通道配置和系统环境。
+
+### Windows：PXView 定制版 libusb
+
+Windows 版本使用 [PXLogic/libusb](https://github.com/PXLogic/libusb) 的 event-abstraction-v4 分支。该分支以 1.0.20-rc3 源码为基础，集成 Windows 事件抽象、热插拔及 RAW_IO 控制等改动。它并非普通系统 libusb 的直接替换：PXView 在 Windows 构建时优先将其编译为静态库，并链接到 libsigrok。
+
+#### 原生事件机制
+
+传统 libsigrok USB 事件源依赖 libusb_get_pollfds() 获取事件描述符，而普通 Windows WinUSB 后端无法像 Linux 一样提供 POSIX 文件描述符。这会影响依赖该机制的采集驱动。PXView 的定制分支使用 Windows HANDLE、WaitForMultipleObjects()、原生事件和可等待定时器处理传输完成及超时，解决旧集成路径中出现的流式采集故障（包括项目构建说明中记录的 24 MHz 采集故障）。
+
+#### RAW_IO 与高速采集
+
+PXView 的 Windows 定制 libusb 在打开设备时将 raw_io_default 初始化为 1，并在 libusb_claim_interface() 中通过 winusbx_configure_endpoints() 为 Bulk IN 端点启用 RAW_IO。这个默认策略是为了兼容 libsigrok 原生流式采集驱动，尤其是 fx2lafw（Cypress FX2LP 系列逻辑分析仪），其多传输并行采集管线直接依赖 RAW_IO。
+
+RAW_IO 允许同一端点同时存在多个未完成的 ReadPipe 请求，减少高速流式采集中的传输间隙。fx2lafw 直接沿用默认开启策略，将多个异步 Bulk IN 请求提交至采集端点，再由完成回调处理数据。
+
+**PXLogic 原生驱动则必须在 claim 接口之前关闭 RAW_IO。** 这是由 PXLogic 自身的 USB 通信协议决定的：
+
+1. 寄存器访问通过 0x01/0x81/0x04/0x84 端点进行 16 字节 Bulk 传输。RAW_IO 要求读取缓冲区长度是端点最大包长的整数倍，而 USB 3.0 Bulk 最大包长为 1024 字节、USB 2.0 High-Speed 为 512 字节，16 字节读取无法满足该要求。
+2. 在 claim 接口后将 RAW_IO 从开启切换为关闭存在 WinUSB 兼容问题：即使 SetPipePolicy 返回成功，后续 ReadPipe 仍可能返回 ERROR_INVALID_FUNCTION（错误码 1）。因此 PXLogic 从一开始就禁用 RAW_IO，避免这一状态切换。
+3. USB 3.0 链路发生错误时，RAW_IO 会增加设备进入 Recovery 状态的风险。关闭 RAW_IO 后，PXLogic 在采集端点 0x82 提交 4 个并发异步传输，使用对齐的 BUFSIZE 缓冲区维持采集吞吐量，同时利用 WinUSB 默认的读取调度机制提高链路容错性。
+
+设备扫描与正常打开设备两个路径均在 claim 之前执行：
+
+```c
+#ifdef HAVE_LIBUSB_OS_HANDLE
+libusb_set_raw_io_default(hdl, 0);
+#endif
+```
+
+设备扫描阶段需要读取 logic_mode 寄存器来识别具体机型；若未关闭 RAW_IO，16 字节寄存器读取失败，会导致型号识别异常。正常打开设备时，驱动对 usb->devhdl 执行相同的默认策略设置。
+
+| 驱动路径 | RAW_IO 策略 | 原因 |
+| --- | --- | --- |
+| libsigrok 原生 USB 流式驱动（以 fx2lafw 为代表） | 默认开启 | 多个 ReadPipe 并行采集管线直接依赖 RAW_IO |
+| PXLogic 原生驱动 | claim 前关闭 | 16 字节寄存器读取、规避 WinUSB 策略切换问题及 USB 3.0 链路 Recovery 风险 |
+
+定制接口 libusb_set_raw_io_default() 用于 claim 前配置设备句柄的默认策略，libusb_set_raw_io() 则通过 WinUSB SetPipePolicy 按端点修改策略。该扩展属于 Windows 定制后端，Linux 与 macOS 不使用 WinUSB RAW_IO。
+
+实现位于 libusb/libusb/core.c、libusb/libusb/os/windows_usb.c、libsigrok/src/hardware/fx2lafw/protocol.c 和 libsigrok/src/hardware/pxlogic/pxlogic.c。
+
+#### Windows 热插拔
+
+windows_hotplug.c 使用隐藏窗口接收 Windows USB 设备接口通知，在设备插入或移除时重新枚举并匹配设备路径，向 libusb 客户端派发到达或离开事件。定制实现还处理设备路径前缀差异，并提供日志回调供 PXView 记录热插拔过程。
+
+Windows 仍需要适合设备的系统 USB 驱动，例如 WinUSB；libusb 是用户态通信库，不是内核设备驱动。请使用 PXView 安装包及对应设备的驱动安装说明，避免随意替换无关 USB 设备的驱动。
+
+| 源码位置 | 职责 |
+| --- | --- |
+| libusb/libusb/os/events_windows.c | HANDLE 事件等待与定时器 |
+| libusb/libusb/os/windows_usb.c | Windows USB 后端与端点策略 |
+| libusb/libusb/os/windows_hotplug.c | USB 插拔通知及设备匹配 |
+| libusb/libusb/libusb.h | RAW_IO 扩展接口 |
+| libusb/CMakeLists.txt | Windows 静态库构建 |
+
+### Linux：系统 libusb 与 udev
+
+Linux 使用发行版提供的 libusb-1.0，而非 Windows 专用分支。USB 数据传输通过 Linux usbfs 等内核接口完成，设备发现与热插拔依赖系统后端（通常为 udev，也可随 libusb 构建配置而异）。
+
+在 Linux 中，USB 设备通常对应 /dev/bus/usb 下的设备节点。即使 lsusb 能识别仪器，普通用户也可能因节点权限不足而无法打开设备。udev 在设备插入或状态变化时依据规则设置权限、用户组和访问标签，因而无需长期以 root 身份运行 PXView。
+
+#### PXView 安装的 udev 规则
+
+| 文件 | 作用 |
+| --- | --- |
+| 60-px.rules | PXView 自有规则，匹配 USB 厂商 ID 2a0e、1a86、16c0，当前设置 MODE="0666" |
+| 60-libsigrok.rules | 按厂商和产品 ID 识别上游设备，设置 ID_SIGROK=1 |
+| 61-libsigrok-plugdev.rules | 对已标记设备设置 MODE="660" 与 GROUP="plugdev" |
+| 61-libsigrok-uaccess.rules | 为已标记设备添加 uaccess 标签，由 systemd-logind 等机制向当前本地登录用户授予访问权限 |
+
+60-px.rules 的厂商级匹配范围较宽，0666 允许本机所有用户读写匹配的设备节点。多用户或受管环境可以由管理员根据实际 VID/PID 将规则收窄，并采用 0660 与专用用户组或 uaccess 策略。
+
+#### 使用官方 Linux 安装包
+
+PXView 的 .run 安装器会自动安装随包提供的 udev 规则，优先使用 /usr/lib/udev/rules.d，其次 /lib/udev/rules.d，否则使用 /etc/udev/rules.d。安装器会重新加载规则、触发设备事件，并在必要时创建 plugdev 用户组；通过 sudo 安装时，还会尝试将发起安装的普通用户加入该组。
+
+安装完成后重新插拔逻辑分析仪。如果用户组发生变化，需要注销并重新登录。日常使用请直接以普通用户启动 PXView。
+
+#### 手动安装规则
+
+如果从源码运行或使用未集成系统规则的便携版本，可在 PXView 源码根目录执行：
+
+```bash
+sudo install -m 644 PXView/px.rules /etc/udev/rules.d/60-px.rules
+sudo install -m 644 libsigrok/contrib/60-libsigrok.rules /etc/udev/rules.d/
+sudo install -m 644 libsigrok/contrib/61-libsigrok-uaccess.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+```
+
+对于采用 plugdev 用户组的环境，还可安装对应规则：
+
+```bash
+getent group plugdev || sudo groupadd plugdev
+sudo install -m 644 libsigrok/contrib/61-libsigrok-plugdev.rules /etc/udev/rules.d/
+sudo usermod -aG plugdev "$USER"
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+```
+
+重新插拔设备，并在修改用户组后重新登录。手动安装前可检查发行版是否已提供同名规则，避免覆盖管理员自定义配置。
+
+#### Linux 设备识别故障排查
+
+```bash
+lsusb
+lsusb -t
+id
+```
+
+lsusb 检查系统是否枚举到设备；lsusb -t 检查 USB 拓扑和连接速率；id 检查当前登录会话的用户组。根据 lsusb 显示的 Bus 和 Device 编号，进一步检查设备节点（以下编号仅为示例）：
+
+```bash
+ls -l /dev/bus/usb/001/005
+udevadm info --query=property --name=/dev/bus/usb/001/005
+```
+
+如果系统能枚举设备但 PXView 无法打开，应检查 udev 规则、节点权限、设备占用及所需固件。如果 lsusb 本身无法发现设备，优先检查数据线、USB 接口、供电和设备连接状态。
+
+### 各平台的 USB 实现区别
+
+| 项目 | Windows | Linux |
+| --- | --- | --- |
+| libusb 来源 | PXView 定制子模块 | 系统 libusb-1.0 |
+| USB 后端 | Windows USB / WinUSB 等 | Linux usbfs |
+| 事件处理 | HANDLE 与原生等待机制 | POSIX 事件机制 |
+| 热插拔 | Windows 设备通知 | 系统 USB 热插拔事件 |
+| 访问权限 | 匹配设备的 Windows 驱动 | udev、用户组与设备节点权限 |
+| RAW_IO | 定制接口按驱动需求控制 | 不采用 WinUSB RAW_IO 策略 |
+
+macOS 同样采用系统或包管理器提供的 libusb，通过其 Darwin USB 后端访问设备，不使用 Linux udev 规则。
+
+## 原生支持的 PXLogic 设备
+
+| 设备 | 通道数 |
+| --- | --- |
+| PX-Logic 32 | 32 |
+| PX-Logic 16 Pro | 16 |
+| PX-Logic 16 Plus | 16 |
+| PX-Logic 16 Base | 16 |
+| Demo | 虚拟设备，无需连接硬件 |
+
+PXLogic 原生驱动提供与设备能力相匹配的采样配置、Buffer / Stream 采集、硬件触发及专用选项。
+
+## CH32H417 与 WeAct Studio
+
+PXView 集成了 wch-ch32h417 驱动，设备识别表包含 CH32H417 Logic Analyzer 和 WeAct Studio Logic Analyzer V2。
+
+该驱动将原有 CH375DLL 专用通信路径改为 libusb，使用 USB 描述符识别设备、读取序列号，并通过异步传输队列接收采集数据。驱动分别识别 USB 2.0 与 USB 3.0 枚举时使用的产品 ID。
+
+| 设备 | 驱动声明的逻辑通道能力 |
+| --- | --- |
+| CH32H417 Logic Analyzer | 16 通道 |
+| WeAct Studio Logic Analyzer V2 | 16 通道 |
+
+驱动提供采样率、通道数、采集样本数等配置。其逻辑采样率表在 USB 3.0 下最高列出 200 MHz，在 USB 2.0 下分别为 16 通道最高 20 MHz、8 通道最高 40 MHz；实际可选配置以软件连接设备后显示的选项为准。不同固件与硬件版本的能力可能不同。
+
+## Sipeed SLogic 系列
+
+PXView 集成 sipeed-slogic-analyzer 驱动，驱动源码包含 SLogic Combo 8 和 SLogic 16U3 的采样率与通道配置。
+
+| 设备 | 通道配置 |
+| --- | --- |
+| SLogic Combo 8 | 2 / 4 / 8 通道 |
+| SLogic 16U3 | 4 / 8 / 16 通道 |
+
+SLogic 驱动使用 libusb 事件处理与数据传输机制，并根据通道数量限制采样率。SLogic 16U3 的采样率上限配置在 Windows 与其他平台存在差异，因此应以软件实际提供的参数为准。
+
+## 其他兼容逻辑分析仪
+
+以下列出 PXView 仓库中包含的代表性逻辑分析仪驱动。部分设备需要额外固件或系统驱动。
+
+| 设备或系列 | libsigrok 驱动 |
+| --- | --- |
+| DreamSourceLab DSLogic | dreamsourcelab-dslogic |
+| Saleae Logic / Cypress FX2LP 兼容设备 | fx2lafw |
+| Saleae Logic16 | saleae-logic16 |
+| Saleae Logic Pro 16 | saleae-logic-pro |
+| ASIX SIGMA / SIGMA2 | asix-sigma |
+| ChronoVu LA8 / LA16 | chronovu-la |
+| Kingst LA2016 | kingst-la2016 |
+| FTDI 兼容逻辑分析仪 | ftdi-la |
+| Hantek 4032L | hantek-4032l |
+| IKALOGIC Scanalogic2 / ScanAPLUS | ikalogic-scanalogic2 / ikalogic-scanaplus |
+| OpenBench Logic Sniffer | openbench-logic-sniffer |
+| PIPISTRELLO OLS | pipistrello-ols |
+| ZEROPLUS Logic Cube | zeroplus-logic-cube |
+| Raspberry Pi Pico（需相应固件） | raspberrypi-pico |
+| GreatFET | greatfet |
+| Sysclk LWLA / SLA5032 | sysclk-lwla / sysclk-sla5032 |
+
+更多上游设备资料见 [sigrok 支持的硬件](https://sigrok.org/wiki/Supported_hardware)。
+
+## 如何连接兼容设备
+
+1. 安装设备所需的系统驱动或固件。
+2. 将逻辑分析仪连接到电脑，打开 PXView。
+3. 在设备列表中选择检测到的设备。
+4. 根据实际设备提供的选项配置通道、采样率和采集长度。
+5. 开始采集，在波形区域观察结果并添加对应协议解码器。
+
+第三方逻辑分析仪通过各自驱动提供基础采集能力，PXLogic 专用的触发、固件管理与模式配置不会自动适用于所有设备。安装包启用的驱动和设备固件也会影响实际兼容性。
+
+有关接线和采集步骤，请参考 [设备连接与安全](/docs/manual/connection) 和 [第一次信号采集](/docs/manual/first-capture)。
+
+## 开源项目
+
+感谢 libsigrok、libusb、Sipeed 驱动及 CH32H417 驱动等开源项目和开发者的贡献。各组件的许可与版权信息见相应源代码。

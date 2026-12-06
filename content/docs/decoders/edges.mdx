@@ -1,0 +1,156 @@
+---
+title: 数字信号与边沿
+description: 用条件等待读取数字输入。
+---
+
+import { PulseLesson } from '@/components/decoder-learning';
+
+逻辑信号取值 0 或 1。从 0 变为 1 称为上升沿，从 1 变为 0 称为下降沿。高电平条件与上升沿不同：一个持续高电平的区间中，只有开始处有上升沿。
+
+<PulseLesson />
+
+## 条件等待对照
+
+| 条件 | Python | C |
+| --- | --- | --- |
+| 上升沿 | self.wait(字典中通道为 r) | CW_R(0) |
+| 下降沿 | f | CW_F(0) |
+| 任意边沿 | e | CW_E(0) |
+| 高电平 | h | CW_H(0) |
+| 低电平 | l | CW_L(0) |
+| 无边沿 | n | CW_N(0) |
+
+```python
+pins = self.wait({0: 'r', 1: 'h'})
+```
+
+这表示通道 0 上升的同时通道 1 为高。列表表示多个条件组之间的 OR。
+
+```c
+if (c_wait(di, CW_R(0), CW_H(1), CW_END) != SRD_OK)
+    return;
+```
+
+等待失败时应结束本次解码，不再使用旧采样数据。引擎的条件等待会跨输入块继续处理，无需 sleep 或人工轮询。
+
+
+## 实例一：读取当前引脚值
+
+等待时钟上升沿后读取数据，CLK=0、DATA=1 是内部索引。
+
+### Python
+
+```python
+clk, data = self.wait({0: 'r'})
+t = self.samplenum
+# data 是匹配采样点上的逻辑电平。
+```
+
+### C
+
+```c
+if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+    return;
+uint8_t clk = c_pin(di, 0);
+uint8_t data = c_pin(di, 1);
+uint64_t t = di_samplenum(di);
+```
+
+c_pin 不会推进采样位置；可以在同一个匹配点读取多个已映射通道。
+
+## 实例二：等待 AND 条件
+
+当低有效 CS 为低时才采样 CLK 上升沿。约定 CS=2。
+
+### Python
+
+```python
+clk, data, cs = self.wait({0: 'r', 2: 'l'})
+```
+
+### C
+
+```c
+if (c_wait(di, CW_R(0), CW_L(2), CW_END) != SRD_OK)
+    return;
+uint8_t data = c_pin(di, 1);
+```
+
+若 CLK 上升时 CS 为高，不会匹配该条件组。
+
+## 实例三：等待 OR 条件
+
+I²C 使用 SCL=0、SDA=1。START、STOP 和时钟采样是三个可同时监听的事件。
+
+### Python
+
+```python
+scl, sda = self.wait([
+    {0: 'h', 1: 'f'},
+    {0: 'h', 1: 'r'},
+    {0: 'r'},
+])
+if self.matched & 1:
+    event = 'START'
+elif self.matched & 2:
+    event = 'STOP'
+elif self.matched & 4:
+    event = 'BIT'
+```
+
+### C
+
+```c
+if (c_wait(di, CW_H(0), CW_F(1), CW_OR,
+               CW_H(0), CW_R(1), CW_OR,
+               CW_R(0), CW_END) != SRD_OK)
+    return;
+
+uint64_t matched = di_matched(di);
+const char *event = NULL;
+if (matched & 1)
+    event = "START";
+else if (matched & 2)
+    event = "STOP";
+else if (matched & 4)
+    event = "BIT";
+```
+
+| 匹配位 | 条件组 | 含义 |
+| --- | --- | --- |
+| 1 | 0 | START |
+| 2 | 1 | STOP |
+| 4 | 2 | 时钟上升 |
+
+matched 不是组序号。若多个条件同时满足，多个位可能同时置位。此处使用 elif / else if 明确起止事件优先级。
+
+## 实例四：边沿或超时
+
+等待信号变化，最多等待 100 个采样间隔。
+
+### Python
+
+```python
+(pin,) = self.wait([{0: 'e'}, {'skip': 100}])
+if self.matched & 1:
+    event = 'edge'
+elif self.matched & 2:
+    event = 'timeout'
+```
+
+### C
+
+```c
+if (c_wait(di, CW_E(0), CW_OR, CW_SKIP(100),
+           CW_END) != SRD_OK)
+    return;
+if (di_matched(di) & 1) {
+    /* Edge occurred. */
+} else if (di_matched(di) & 2) {
+    /* Timeout. */
+}
+```
+
+在 1 MHz 下，100 个采样间隔对应 100 µs，而在 10 MHz 下仅为 10 µs。等待超时不是实际线程休眠时间。
+
+练习：将 SPI 的时钟条件改成下降沿，观察同一输入中采样数据如何变化。继续阅读 [SPI 解码实战](/docs/decoders/spi-lab)。

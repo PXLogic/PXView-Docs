@@ -1,0 +1,61 @@
+---
+title: 采集生命周期与数据格式
+description: 掌握 HEADER、LOGIC、TRIGGER、END 和 PXView 扩展数据布局。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## 数据流生命周期
+
+<Mermaid chart={"flowchart TD\n A[打开设备] --> B[配置参数]\n B --> C[启动采集]\n C --> D[SR_DF_HEADER]\n D --> E[SR_DF_LOGIC]\n E --> E\n E --> F[停止或达到限制]\n F --> G[SR_DF_END]\n G --> B"} />
+
+使用 std_session_send_df_header 通知会话开始；通过 sr_session_send 发送 SR_DF_LOGIC；触发发生时可发送 SR_DF_TRIGGER；采集结束发送 SR_DF_END。每次成功开始的采集应有对应的结束，停止路径避免重复结束。
+
+## LA_SPLIT_DATA：标准采样布局
+
+对于 8 路逻辑信号，每个样本占一个字节，bit 0 对应 D0，bit 7 对应 D7。对于固定 16 路布局，每个样本占两个字节。
+
+```text
+样本0: [D7 ... D0]
+样本1: [D7 ... D0]
+样本2: [D7 ... D0]
+```
+
+```c
+struct sr_datafeed_logic logic = {
+    .length = nbytes,
+    .unitsize = 1,
+    .format = LA_SPLIT_DATA,
+    .data = buffer,
+};
+struct sr_datafeed_packet packet = {
+    .type = SR_DF_LOGIC,
+    .payload = &logic,
+};
+sr_session_send(sdi, &packet);
+```
+
+length 是总字节数；样本数为 length / unitsize。发送缓冲区应在调用期间有效。不要将 USB 包长度直接当作样本数。
+
+## LA_CROSS_DATA：PXView 扩展
+
+PXLogic 等硬件可直接传输按通道分块的数据。每个 block_bytes 字节保存某一通道连续的多个采样点，再保存下一个通道，按硬件块循环。
+
+例如两通道、block_bytes 为 8：
+
+```text
+[D0: 64 samples][D1: 64 samples]
+[D0: 64 samples][D1: 64 samples] ...
+```
+
+block_bytes 为 0 时接收端采用历史默认值 8；有效宽度为 8 至 8192 的 8 字节整数倍。总采样数为 length * 8 / 参与打包的通道数。驱动要与 Core 的通道映射和块边界保持一致，不能将普通逐样本交错数据标记为 CROSS。
+
+新开发的通用 USB 逻辑分析仪建议先实现 SPLIT 格式；只有固件确实输出通道分块布局时才选择 CROSS。
+
+## 触发与停止
+
+触发点对应采样时间轴上的位置。软触发可参考 demo 使用 sr_session_trigger_get 和 soft_trigger_logic_new 的方式；硬件触发应根据实际固件返回的触发位置发送数据和触发通知。
+
+停止时先阻止新数据提交，再完成在途请求和回调，最后释放采集资源并发送 END。重复采集需要重新初始化计数器、触发状态和缓冲区。
+
+源码参考：libsigrok/include/libsigrok/libsigrok.h 的 sr_datafeed_logic 定义、wch-ch32h417/protocol.c 的 la_send_data_proc、demo/api.c 的采集生命周期。

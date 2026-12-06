@@ -1,0 +1,59 @@
+---
+title: 设备驱动概述
+description: 从 sigrok 的设备抽象到 PXView 的跨平台逻辑分析仪驱动开发。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## 从这里开始
+
+只想连接仪器？请阅读[设备兼容性与 USB 通信](/docs/hardware/connection)。第一次开发驱动？先完成[快速上手](/docs/hardware/quick-start)和[交互式驱动教程](/docs/hardware/interactive)，然后学习硬件采样、USB 通信和数据布局。已有 C 开发经验的读者可以直接进入[第一个虚拟驱动](/docs/hardware/tutorial)。
+
+## libsigrok 从哪里来
+
+sigrok 将设备采集、数据格式与协议解码拆成独立的库与前端。libsigrok 用 C 编写，负责设备发现、配置、采集和文件输入输出；libsigrokdecode 消费采集数据并解释协议；PulseView、DSView 和 PXView 则提供不同的应用体验。
+
+PXView 早期继承 DSView 的采集架构，随后迁移至 libsigrok 0.6.0 技术基础。仓库的 .gitmodules 指向 [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok) 的 pxview-fork 分支。该分支保留上游设备驱动体系，同时增加 PXLogic 硬件支持、兼容配置键和通道分块数据布局，并集成 CH32H417、Sipeed 等驱动。
+
+| 阶段 | 变化 |
+| --- | --- |
+| sigrok 上游 | 建立统一的驱动回调、配置键、采集数据包与会话模型 |
+| 2017 年 6 月 12 日 | libsigrok 0.5.0 发布，公共 API 发生不兼容变化；NEWS 记录新增 DSLogic 等逻辑分析仪 |
+| DSView / 早期 PXView | 围绕专用逻辑分析硬件扩展采集模式与数据布局 |
+| 当前 PXView | 基于 0.6.0 构建，静态链接驱动，统一 Core、GUI 与自动化接口；Windows 使用定制 libusb |
+
+库包版本 0.6.0 与驱动回调中的 api_version = 1 是不同概念。不要把 libsigrok 的驱动 API 与 libsigrokdecode 的 Python API 3、C API 4 混淆。
+
+## 从设备到波形
+
+<Mermaid chart={"flowchart TD\n A[逻辑输入与采样时钟] --> B[MCU 或 FPGA]\n B --> C[设备固件和 USB 端点]\n C --> D[libusb]\n D --> E[libsigrok 驱动]\n E --> F[Session 数据包]\n F --> G[PXView Core]\n G --> H[波形与测量]\n G --> I[libsigrokdecode]"} />
+
+驱动不负责绘制波形或解码 UART。它负责把硬件真实采集的数据及其时间、通道、触发信息交给统一会话。核心层负责存储和分析。
+
+## 学习路线
+
+| 阶段 | 动手成果 |
+| --- | --- |
+| [快速上手](/docs/hardware/quick-start) | 用浏览器和 Demo 观察一组已知采样 |
+| [交互式驱动教程](/docs/hardware/interactive) | 完成设备枚举、位打包、异步取消与 RAW_IO 实验 |
+| [第一个虚拟驱动](/docs/hardware/tutorial) | 编译 tutorial-logic，输出可预测的八通道波形 |
+| [USB 设备驱动开发](/docs/hardware/usb-driver) | 使用只读脚本枚举真实设备，学习实际 USB 驱动 |
+| [CH32H417 实战](/docs/hardware/ch32-lab) | 跟踪设备参数、命令端点与采集数据 |
+| [测试与验证](/docs/hardware/testing) | 用样本数、位序和周期建立回归测试 |
+
+## 源码地图
+
+| 文件 | 职责 |
+| --- | --- |
+| libsigrok/include/libsigrok/libsigrok.h | 公共类型、数据格式与配置键 |
+| libsigrok/src/libsigrok-internal.h | 驱动注册、私有辅助 API |
+| libsigrok/src/hwdriver.c、std.c | 配置校验、标准驱动辅助函数 |
+| libsigrok/src/session.c、usb.c | 会话、USB 事件源及数据交付 |
+| libsigrok/src/hardware/demo | 虚拟设备与软件触发 |
+| libsigrok/src/hardware/fx2lafw | 上游 USB 流式采集 |
+| libsigrok/src/hardware/pxlogic | PXLogic 原生驱动 |
+| libsigrok/src/hardware/wch-ch32h417 | CH32H417 设备与 USB 通信 |
+| libsigrok/CMakeLists.txt | 自动收集源码与静态库构建 |
+| libusb/libusb/os/windows_usb.c | Windows USB 后端及 RAW_IO 策略 |
+
+资料来源：仓库 libsigrok/README、NEWS、HACKING、.gitmodules、CMakeLists.txt 和上述实际实现。

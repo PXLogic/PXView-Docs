@@ -1,0 +1,288 @@
+---
+title: I²C 解码实战
+description: 识别起止条件、7 位地址、数据与应答。
+---
+
+import { I2cLesson } from '@/components/protocol-learning';
+
+import { Mermaid } from '@/components/mermaid';
+
+I²C 使用 SCL 与 SDA 两根信号线，通常通过开漏驱动与上拉电阻形成总线。解码器分析采集到的实际逻辑电平，不控制总线。
+
+[下载完整 I²C 教学模块](/i2c_lesson.zip) · [下载测试波形生成脚本](/protocol_lesson_test.py)
+
+## 1. 分辨三种事件
+
+| 事件 | 条件 |
+| --- | --- |
+| START / 重复 START | SCL 高时 SDA 下降 |
+| STOP | SCL 高时 SDA 上升 |
+| 数据位 | SCL 上升时读取 SDA |
+
+普通数据在 SCL 低时改变，在高电平阶段保持稳定。高电平期间的数据变化有特殊含义。
+
+<Mermaid chart={"flowchart TD\n A[等待 START] --> B[采集八位地址和方向]\n B --> C[采集第九位 ACK]\n C --> D[采集八位数据]\n D --> E[采集 ACK 或 NACK]\n E --> D\n C -->|STOP| A\n E -->|STOP| A\n D -->|重复 START| B"} />
+
+<I2cLesson />
+
+## 2. 同时监听事件
+
+```python
+scl, sda = self.wait([
+    {0: 'h', 1: 'f'},
+    {0: 'h', 1: 'r'},
+    {0: 'r'},
+])
+```
+
+条件组 0 为 START，1 为 STOP，2 为时钟上升沿。使用 matched 位掩码选择事件，优先处理起止条件。
+
+## 3. 从 START 建立帧
+
+```python
+if self.matched & 1:
+    self.put(t,t,self.out,[0,
+        ['Repeated START' if self.active else 'START']])
+    self.active = self.first = True
+    self.count = self.value = 0
+```
+
+重复 START 不必先出现 STOP，但会重新进入地址阶段。STOP 结束当前帧并清除局部状态。
+
+## 4. 采集八位与地址解析
+
+I²C 按 MSB first 传输。首字节的高七位为地址，最低位为方向：0 写、1 读。
+
+```python
+self.value = (self.value << 1) | sda
+self.count += 1
+if self.count == 8 and self.first:
+    address = self.value >> 1
+    direction = 'R' if self.value & 1 else 'W'
+```
+
+例如线上字节 0xA0 对应 7 位地址 0x50、写方向。不要把 8 位地址字节和 7 位设备地址混为一谈。
+
+## 5. 第九位是 ACK
+
+在第八位之后等待一个额外的 SCL 上升沿。SDA 为低表示 ACK，为高表示 NACK。这个位不参与数据字节组装。
+
+```python
+self.put(t,t,self.out,[3,['NACK' if sda else 'ACK']])
+self.count = self.value = 0
+```
+
+继续等待下一字节、重复 START 或 STOP。
+
+## 6. 完整事务测试
+
+测试脚本构造 START → 0xA0 → ACK → 0x2A → NACK → STOP。教学模块输出六条注释：
+
+| 顺序 | 文本 |
+| --- | --- |
+| 1 | START |
+| 2 | 0x50 W |
+| 3 | ACK |
+| 4 | 0x2A |
+| 5 | NACK |
+| 6 | STOP |
+
+运行[协议实战测试](/docs/decoders/protocol-tests)中的 i2c_lesson 案例，结果为 PASS。
+
+## 7. 扩展为实际 I²C
+
+教学模块以常规 7 位地址事务为主。完整实现还需要考虑 10 位地址、保留地址、异常帧、总线错误及稳定的上层事件契约。时钟拉伸时应以实际 SCL 边沿为准，而不是假定固定时钟周期。
+
+仓库 libsigrokdecode/decoders/i2c/pd.py 和 c_decoders/i2c_c.c 包含完整实现；上层 LM75、EEPROM 等解码器可复用 I²C 事件。
+
+## 完整源码
+
+<details>
+<summary>展开 pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'i2c_lesson'
+    name = 'I2C lesson'
+    longname = 'I2C lesson'
+    desc = 'Educational I2C lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'scl', 'name': 'SCL', 'desc': 'SCL'}, {'id': 'sda', 'name': 'SDA', 'desc': 'SDA'})
+    options = ()
+    annotations = (('start', 'Start'), ('address', 'Address'), ('data', 'Data'), ('ack', 'ACK/NACK'), ('stop', 'Stop'))
+    annotation_rows = (('start', 'Start', (0,)), ('address', 'Address', (1,)), ('data', 'Data', (2,)), ('ack', 'ACK/NACK', (3,)), ('stop', 'Stop', (4,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.active = False
+        self.first = True
+        self.count = 0
+        self.value = 0
+        self.ss = 0
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        while True:
+            scl, sda = self.wait([{0:'h',1:'f'}, {0:'h',1:'r'}, {0:'r'}])
+            t = self.samplenum
+            if self.matched & 1:
+                self.put(t,t,self.out,[0,['Repeated START' if self.active else 'START']])
+                self.active = self.first = True
+                self.count = self.value = 0
+            elif self.matched & 2:
+                if self.active:
+                    self.put(t,t,self.out,[4,['STOP']])
+                self.active = False
+                self.count = self.value = 0
+            elif self.active and self.matched & 4:
+                if self.count == 0:
+                    self.ss = t
+                if self.count < 8:
+                    self.value = (self.value << 1) | sda
+                    self.count += 1
+                    if self.count == 8:
+                        if self.first:
+                            text = f'0x{self.value >> 1:02X} '+('R' if self.value & 1 else 'W')
+                            self.put(self.ss,t,self.out,[1,[text]])
+                            self.first = False
+                        else:
+                            self.put(self.ss,t,self.out,[2,[f'0x{self.value:02X}']])
+                else:
+                    self.put(t,t,self.out,[3,['NACK' if sda else 'ACK']])
+                    self.count = self.value = 0
+```
+
+</details>
+
+## 原生 C 实现
+
+[下载完整 C 源码](/i2c_lesson_c.c)。使用相同的通道、协议配置和注释类别，按 [C 解码器快速入门](/docs/decoders/c-decoder) 编译，或使用 [协议实战测试](/docs/decoders/protocol-tests) 的独立构建命令。
+
+<details>
+<summary>展开完整 C 源码</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"scl", "SCL", "SCL", 0, SRD_CHANNEL_SCLK, NULL},
+    {"sda", "SDA", "SDA", 1, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "start", "Start"},
+    {"", "address", "Address"},
+    {"", "data", "Data"},
+    {"", "ack", "ACK/NACK"},
+    {"", "stop", "Stop"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const int row_2[] = {2};
+static const int row_3[] = {3};
+static const int row_4[] = {4};
+static const struct srd_c_ann_row rows[] = {
+    {"start", "Start", row_0, 1},
+    {"address", "Address", row_1, 1},
+    {"data", "Data", row_2, 1},
+    {"ack", "ACK/NACK", row_3, 1},
+    {"stop", "Stop", row_4, 1}
+};
+
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "i2c_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int active = 0, first = 1, count = 0;
+    unsigned value = 0;
+    uint64_t ss = 0;
+    while (1) {
+        if (c_wait(di, CW_H(0), CW_F(1), CW_OR, CW_H(0), CW_R(1),
+                   CW_OR, CW_R(0), CW_END) != SRD_OK) return;
+        uint64_t t = di_samplenum(di), matched = di_matched(di);
+        unsigned sda = c_pin(di, 1);
+        if (matched & 1) {
+            c_put(di, t, t, s->out, 0, active ? "Repeated START" : "START");
+            active = first = 1;
+            count = value = 0;
+        } else if (matched & 2) {
+            if (active) c_put(di, t, t, s->out, 4, "STOP");
+            active = 0;
+            count = value = 0;
+        } else if (active && (matched & 4)) {
+            if (!count) ss = t;
+            if (count < 8) {
+                value = (value << 1) | sda;
+                if (++count == 8) {
+                    char text[16];
+                    if (first) {
+                        snprintf(text, sizeof(text), "0x%02X %c", value >> 1, value & 1 ? 'R' : 'W');
+                        c_put(di, ss, t, s->out, 1, text);
+                        first = 0;
+                    } else {
+                        snprintf(text, sizeof(text), "0x%02X", value);
+                        c_put(di, ss, t, s->out, 2, text);
+                    }
+                }
+            } else {
+                c_put(di, t, t, s->out, 3, sda ? "NACK" : "ACK");
+                count = value = 0;
+            }
+        }
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "i2c_lesson_c", .name = "I2C lesson (C)", .longname = "I2C lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 2,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 5,
+    .annotation_rows = rows, .num_annotation_rows = 5,
+    
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

@@ -1,0 +1,65 @@
+---
+title: USB 设备驱动开发
+description: 从固件协议到 USB 枚举、连接、命令和数据接收。
+---
+
+## 先定义固件协议
+
+开始写驱动之前，整理设备 VID/PID、USB 速度、接口编号、控制与数据端点、命令字节序、采样率设置、通道模式、启动停止命令、数据帧格式与触发信息。驱动必须与实际固件约定一致，不能从其他品牌驱动复制端点号。
+
+## 1. 扫描设备
+
+wch-ch32h417/api.c 是直接使用 libusb 枚举的参考实现。使用驱动上下文中的 sr_ctx->libusb_ctx，通过 libusb_get_device_list 获得设备列表，再用 libusb_get_device_descriptor 匹配 VID/PID。
+
+```c
+struct libusb_device **list = NULL;
+ssize_t count = libusb_get_device_list(drvc->sr_ctx->libusb_ctx, &list);
+if (count < 0)
+    return NULL;
+for (ssize_t i = 0; i < count; i++) {
+    struct libusb_device_descriptor desc;
+    if (libusb_get_device_descriptor(list[i], &desc) != 0)
+        continue;
+    /* 根据实际 VID/PID 与型号表构造设备实例。 */
+}
+libusb_free_device_list(list, 1);
+```
+
+临时打开句柄读取序列号后应关闭。如果私有上下文保留 libusb_device 指针，先 libusb_ref_device，最终成对 libusb_unref_device。
+
+保存 bus/address、序列号、型号信息及 sdi->conn。USB 地址在重新插拔后可能改变，不能当作永久序列号。
+
+## 2. 打开设备
+
+打开设备时检查固件版本、接口配置和实际连接速率。可参考 fx2lafw/api.c 或 wch-ch32h417/ch32_usb.c。
+
+```c
+/* usb_handle 已由 libusb_open 成功获得。 */
+int ret = libusb_claim_interface(usb_handle, interface_number);
+if (ret != LIBUSB_SUCCESS) {
+    libusb_close(usb_handle);
+    return SR_ERR;
+}
+```
+
+关闭时先结束采集，释放已经 claim 的接口，然后关闭句柄。打开过程中的每个失败分支都应回收此前取得的资源。
+
+Windows 定制 libusb 默认启用 RAW_IO；PXLogic 特殊短寄存器协议需要在 claim 前关闭。请阅读[Windows 与 Linux USB 实现](/docs/hardware/connection)，根据设备协议选择对应策略。
+
+## 3. 设备命令与配置
+
+将命令编码和解析放入 protocol.c；api.c 的 config_set 保存或下发已验证的配置。对固件支持的采样率、通道数量、阈值与触发组合做检查。通过 config_list 返回当前模式实际可选范围。
+
+小型命令适合同步控制或 Bulk 传输。必须检查 libusb 返回码与实际 transferred 字节数；多字节字段应按协议显式编码，不依赖 C 结构体填充或主机字节序。
+
+## 4. 接收数据
+
+高速采集使用异步 Bulk IN 队列。USB 传输只是字节流的分段，不一定对应完整逻辑样本或设备帧。对跨包数据保留尾部残片，与下一包拼接；按照真实格式还原采样数据后，再发送 SR_DF_LOGIC。
+
+如果固件提供包序号、样本计数或校验字段，使用这些字段检测丢包、截断与错位。不要将缺失数据静默补为正常逻辑电平。
+
+## 5. 操作系统集成
+
+Windows 需要匹配设备的系统驱动（例如 WinUSB）；Linux 在 libsigrok/contrib/60-libsigrok.rules 增加精确 VID/PID 条目，并使用配套 udev 权限策略。不要只修改 Windows 路径而遗漏 Linux/macOS 的构建与设备访问。
+
+下一节：[异步传输与触发](/docs/hardware/async)。

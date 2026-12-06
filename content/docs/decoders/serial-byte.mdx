@@ -1,0 +1,71 @@
+---
+title: 串行字节实战
+description: 用时钟上升沿将八位数据组装成一个字节。
+---
+
+import { ByteLesson } from '@/components/decoder-learning';
+
+## 定义协议
+
+先实现最简单的同步串行协议：CLK 上升沿采样 DATA，MSB first，每八位组成一个字节。假定输入从字节边界开始，不含片选与校验。这是学习 SPI 等真实协议前的基础练习。
+
+<ByteLesson />
+
+## Python 实现
+
+复制[第一个 Python 解码器](/docs/decoders/python-decoder)的目录，改名为 serial_byte，并将类中的 id、name、longname 和 desc 改为新协议名称。保留 reset 和 start 的注释注册方式，替换通道及注释：
+
+```python
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    annotations = (('byte', 'Byte'),)
+    annotation_rows = (('bytes', 'Bytes', (0,)),)
+```
+
+替换 decode：
+
+```python
+    def decode(self):
+        while True:
+            value = 0
+            for i in range(8):
+                clk, data = self.wait({0: 'r'})
+                if i == 0:
+                    ss = self.samplenum
+                value = (value << 1) | data
+            self.put(ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{value:02X}']])
+```
+
+每次外层循环接收一个新字节。八位未接收完时，不会执行 put。
+
+## C 实现
+
+以 [C 解码器快速入门](/docs/decoders/c-decoder) 的完整文件为起点，修改元数据、通道数组及数量、注释标签，再将 decode 函数的循环替换为以下逻辑。保留实例状态与输出注册。
+
+```c
+while (1) {
+    uint64_t ss = 0;
+    unsigned int value = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+            return;
+        if (i == 0)
+            ss = di_samplenum(di);
+        value = (value << 1) | (c_pin(di, 1) & 1u);
+    }
+    char text[16];
+    snprintf(text, sizeof(text), "0x%02X", value);
+    c_put(di, ss, di_samplenum(di), s->out_ann, 0, text);
+}
+```
+
+通道 0 为时钟，通道 1 为数据。c_pin 在匹配的采样点读取电平，不另外推进采样位置。
+
+## 加入帧边界
+
+真实 SPI 通常使用 CS 界定传输，CPOL 和 CPHA 共同决定采样边沿。应在每个新帧开始时清除字节状态，片选提前结束时处理不完整字段，再等待下一次片选。
+
+练习：增加位序选项，将 MSB first 改为 LSB first 时采用 `value |= bit << i`；再设计一个片选中途释放的异常输入。使用[测试与验证](/docs/decoders/testing)的方法独立计算预期结果。

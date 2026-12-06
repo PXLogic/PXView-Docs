@@ -1,0 +1,39 @@
+---
+title: 测试与验证
+description: 从离线字节测试到真实硬件采集的逐层验收。
+---
+
+## 第一级：离线算法测试
+
+下载 [verify_samples.py](/driver-labs/verify_samples.py) 与 [ch32_frame.py](/driver-labs/ch32_frame.py)，运行：
+
+```bash
+python verify_samples.py
+python ch32_frame.py
+```
+
+分别检查通道位打包、SPLIT/CROSS 双向转换、块宽度、残缺块，以及命令编码和响应校验。期望输出 PASS。
+
+## 第二级：虚拟驱动
+
+按[第一个虚拟驱动](/docs/hardware/tutorial)编译 tutorial-logic。100 kHz、4096 样本时，D0 周期为 20 µs，D1 为 40 µs，采集窗口为 40.96 ms。
+
+测试修改采样率、有限采集、手动停止、重复开始和切换设备。
+
+## 第三级：真实 USB 驱动
+
+先运行只读 [usb_probe.py](/driver-labs/usb_probe.py)，确认设备描述符，然后在 PXView 中采集已知信号。测试参数上下界、USB 2.0/3.0、通道切换、无触发、拔线及重连。
+
+| 故障 | 主要检查 |
+| --- | --- |
+| 设备不存在 | VID/PID、驱动注册、枚举 |
+| 设备无法打开 | WinUSB、udev、占用、claim |
+| 波形错误 | 位序、unitsize、format、跨包残片 |
+| 停止卡住 | 在途请求、取消回调、事件循环 |
+| 样本不足 | 传输状态、固件溢出、主机带宽 |
+
+## 自动化
+
+可以通过 [MCP](/docs/mcp) 查询设备、配置采集并导出 CSV。先验证设备身份，再使用采集状态和 CSV 样本数、边沿间隔作为回归断言。Stream 需要明确停止，有限采集可等待完成。
+
+记录测试平台、实际固件版本、USB 速度、采样率、通道数和样本限制，避免把不同条件下的测试结果直接比较。

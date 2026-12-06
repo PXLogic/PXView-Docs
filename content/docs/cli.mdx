@@ -1,0 +1,77 @@
+---
+title: CLI 命令行入门
+description: 在终端中查询设备、采集信号、读取波形和导出数据。
+---
+
+CLI 适用于批处理、自动化测试和命令行操作。通过 pxview-cli 可以直接控制运行中的 PXView MCP 服务。
+
+## 安装
+
+需要 Python 3.8 或更高版本。在 pxview-automation 源码目录运行：
+
+```powershell
+python --version
+python -m pip install -e .
+pxview-cli --help
+```
+
+## 启动服务
+
+启动 PXView 图形界面中的 MCP 服务，或在软件安装目录启动后台进程：
+
+```powershell
+.\PXView.exe --headless
+```
+
+默认服务地址为 127.0.0.1:10110。保持服务运行，在另一个终端执行后续命令。
+
+## 查询设备
+
+```powershell
+pxview-cli list-devices
+```
+
+从返回列表中选择设备 ID。下面命令使用 1 作为示例，实际操作时请替换为查询返回的 Demo 设备 ID。
+
+## 采集信号
+
+```powershell
+pxview-cli capture --device 1 --channels 0,1 --rate 1M --time 1s
+pxview-cli status
+```
+
+以上命令使用数字通道 0、1，采样率 1 MHz，采集时间 1 秒。采样率与通道设置应符合设备支持范围。
+
+## 读取样本
+
+```powershell
+pxview-cli samples --channel 0 --start 0 --count 100 --type logic --format hex
+```
+
+## 导出数据
+
+```powershell
+pxview-cli export --format csv --dir ./output --digital-channels 0,1
+```
+
+输出目录由 PXView 服务所在计算机解析。采集与导出操作应连接同一个服务实例。
+
+## JSON 输出与接口查询
+
+```powershell
+pxview-cli --json list-devices
+pxview-cli dump-schema --out mcp-schema.json
+```
+
+全局选项放在子命令前。例如，使用其他服务端口时：
+
+```powershell
+pxview-cli --port 19110 list-devices
+```
+
+## 进一步学习
+
+- [CLI 完整命令参考](/docs/reference/cli-reference)
+- [Python 自动化](/docs/python)
+- [MCP 接入与工具列表](/docs/mcp)
+- [MCP API Explorer](/docs/reference/mcp-schema)

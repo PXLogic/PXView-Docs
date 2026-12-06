@@ -1,0 +1,39 @@
+---
+title: USB 通信基础
+description: 理解设备、配置、接口、端点和传输类型。
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { UsbLesson } from '@/components/hardware-learning';
+
+## USB 设备的层次
+
+主机先枚举设备，读取设备描述符中的 VID/PID，然后读取配置、接口和端点描述符。VID/PID 用于匹配候选驱动，序列号可帮助区分同型号设备。
+
+<Mermaid chart={"flowchart TD\n A[USB Device] --> B[Configuration]\n B --> C[Interface 0]\n C --> D[EP 0x01 OUT 命令]\n C --> E[EP 0x81 IN 响应]\n C --> F[EP 0x82 IN 逻辑数据]"} />
+
+IN、OUT 的方向以主机为参照。0x82 是端点 2 IN，0x01 是端点 1 OUT。上述端点来自 CH32H417，而不是 USB 通用协议规定。
+
+| 传输 | 用途 |
+| --- | --- |
+| Control | 枚举、设备控制、厂商命令 |
+| Bulk | 可靠传输大量数据，也可承载短命令 |
+| Interrupt | 周期性低延迟状态报告 |
+| Isochronous | 有时间约束、允许丢失的连续数据 |
+
+逻辑分析仪常用 Bulk IN 获取采集数据。USB 包边界不等于采样帧边界，驱动需要按固件协议解析。
+
+<UsbLesson />
+
+## 实际查看设备
+
+Linux 下运行：
+
+```bash
+lsusb
+lsusb -t
+```
+
+第一条列出 VID/PID，第二条显示拓扑与连接速率。对于 CH32H417，连接到不同 USB 端口可能改变 PID 和速度。不要仅凭设备外壳的 USB 3.0 标识推断当前实际速率。
+
+Windows 可通过设备管理器查看硬件 ID；开发者可使用[只读 USB 枚举脚本](/driver-labs/usb_probe.py)读取描述符。该脚本不发送设备命令。

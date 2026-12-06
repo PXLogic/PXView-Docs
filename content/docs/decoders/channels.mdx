@@ -1,0 +1,162 @@
+---
+title: 通道与选项
+description: 将用户的硬件通道和配置映射到协议逻辑。
+---
+
+## 定义通道
+
+假设协议有 CLK、DATA 和可选的 CS。解码器只定义逻辑角色，用户在 GUI 中决定实际连接 D0、D1 或其他通道。
+
+```python
+channels = (
+    {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+    {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+)
+optional_channels = (
+    {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+)
+```
+
+内部索引为 CLK=0、DATA=1、CS=2，即使硬件映射为 D5、D3、D7 也不改变。读取可选通道前先检查 self.has_channel(2) 或 c_has_ch(di, 2)。
+
+## 将协议差异做成选项
+
+```python
+options = (
+    {'id': 'bitorder', 'desc': 'Bit order',
+     'default': 'msb', 'values': ('msb', 'lsb')},
+)
+```
+
+运行时在 start 中读取 self.options['bitorder']。C 使用 srd_decoder_option 描述选项并用 c_opt_str 等函数读取，详见 [C API](/docs/decoders/c-api)。
+
+不要用全局变量保存用户配置。不同实例可能使用不同通道和位序。
+
+## 实际查看
+
+打开[解码器查询](/docs/reference/decoder-schema)，搜索 spi_c，观察 CLK 必选、其他通道可选，以及 cpol、cpha、bitorder 等参数。它们决定解码逻辑，而不是修改硬件采样。
+
+
+## Python 与 C 通道声明对照
+
+### Python：类属性
+
+```python
+channels = (
+    {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+    {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+)
+optional_channels = (
+    {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+)
+```
+
+### C：静态通道表
+
+```c
+enum { CH_CLK, CH_DATA, CH_CS };
+
+static struct srd_channel channels[] = {
+    {"clk", "CLK", "Clock", CH_CLK, SRD_CHANNEL_SCLK, NULL},
+    {"data", "DATA", "Data", CH_DATA, SRD_CHANNEL_SDATA, NULL},
+};
+static struct srd_channel optional_channels[] = {
+    {"cs", "CS", "Chip select", CH_CS, SRD_CHANNEL_SDATA, NULL},
+};
+```
+
+在 C_DECODER_DEFINE 的描述结构中填写 .channels = channels、.num_channels = 2、.optional_channels = optional_channels、.num_optional_channels = 1。枚举只是代码中的符号名称，不是硬件通道号。
+
+## 实例：可选片选
+
+未连接 CS 时只按时钟采样；已连接时，仅在 CS 为低时采样。这里演示数据采样条件，完整帧状态机还需要监听 CS 的释放事件。
+
+### Python
+
+```python
+def decode(self):
+    cond = {0: 'r'}
+    if self.has_channel(2):
+        cond[2] = 'l'
+    while True:
+        clk, data, cs = self.wait(cond)
+        # Process data.
+```
+
+### C
+
+```c
+int have_cs = c_has_ch(di, CH_CS);
+while (1) {
+    int ret = have_cs
+        ? c_wait(di, CW_R(CH_CLK), CW_L(CH_CS), CW_END)
+        : c_wait(di, CW_R(CH_CLK), CW_END);
+    if (ret != SRD_OK)
+        return;
+    uint8_t data = c_pin(di, CH_DATA);
+    /* Process data. */
+}
+```
+
+不可将未映射通道占位值当成逻辑 1，也不可等待不存在的可选通道。
+
+## 定义多种选项
+
+### Python
+
+```python
+options = (
+    {'id': 'baudrate', 'desc': 'Baud rate', 'default': 115200},
+    {'id': 'bitorder', 'desc': 'Bit order',
+     'default': 'msb', 'values': ('msb', 'lsb')},
+    {'id': 'threshold', 'desc': 'Threshold', 'default': 1.5},
+)
+
+def start(self):
+    self.baud = self.options['baudrate']
+    self.msb = self.options['bitorder'] == 'msb'
+    self.threshold = self.options['threshold']
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+### C
+
+```c
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+    {"bitorder", NULL, "Bit order", NULL, NULL},
+    {"threshold", NULL, "Threshold", NULL, NULL},
+};
+
+static void init_options(void)
+{
+    if (options[0].def)
+        return;
+    options[0].def = g_variant_new_int64(115200);
+    options[1].def = g_variant_new_string("msb");
+    options[1].values = g_slist_append(NULL, g_variant_new_string("msb"));
+    options[1].values = g_slist_append(options[1].values,
+                                     g_variant_new_string("lsb"));
+    options[2].def = g_variant_new_double(1.5);
+}
+```
+
+在自定义 srd_c_decoder_entry 中调用 init_options，然后返回描述结构；结构中设置 .options = options、.num_options = 3。选项的 GVariant 由解码器加载流程管理。
+
+在 start 或 decode 内读取当前实例配置：
+
+```c
+int64_t baud = c_opt_int(di, "baudrate", 115200);
+int msb = strcmp(c_opt_str(di, "bitorder", "msb"), "msb") == 0;
+double threshold = c_opt_dbl(di, "threshold", 1.5);
+```
+
+使用 strcmp 需包含 string.h。配置值应保存到当前实例状态，不要修改静态选项定义来保存用户选择。
+
+| 配置 | Python 类型 | C 读取方式 |
+| --- | --- | --- |
+| 波特率 | int | c_opt_int |
+| 位序 | str | c_opt_str |
+| 阈值 | float | c_opt_dbl |
+
+练习：在 [SPI 教学模块](/docs/decoders/spi-lab) 中新增一个字长选项，将固定的八位改为用户配置的位数，并对合法范围进行检查。

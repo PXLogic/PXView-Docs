@@ -1,0 +1,79 @@
+---
+title: CH32H417 驱动实战
+description: 从设备描述符、命令帧到逻辑数据的真实源码阅读实验。
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { UsbLesson, QueueLesson } from '@/components/hardware-learning';
+
+本课以仓库 libsigrok/src/hardware/wch-ch32h417 为例，沿着真实驱动的调用顺序阅读。建议先完成[虚拟驱动](/docs/hardware/tutorial)，再连接 CH32H417 或 WeAct Studio Logic Analyzer V2。
+
+## 1. 确定设备身份
+
+<UsbLesson />
+
+设备表位于 api.c 的 supported_devices。USB 2.0 PID 为 5537，USB 3.0 PID 为 5538，VID 为 1A86；序列号前缀 01 与 b5 用于区分型号。扫描使用 libusb 枚举并读取字符串描述符，速度判定以实际连接为准。
+
+下载 [usb_probe.py](/driver-labs/usb_probe.py)，在已配置 libusb 后端的 Python 环境运行：
+
+```bash
+python -m pip install pyusb
+python usb_probe.py --vid 1a86 --pid 5538
+```
+
+USB 2.0 时改为 5537。预期看到设备身份、接口和端点地址；未连接设备时脚本输出 No matching USB device。此脚本只读取描述符，不 claim、不发采集命令、不升级固件。
+
+## 2. 从配置表找到采样率
+
+| 模式 | 源码采样率上限 |
+| --- | --- |
+| USB 2.0，8 通道 | 40 MHz |
+| USB 2.0，16 通道 | 20 MHz |
+| USB 3.0 | 200 MHz |
+
+api.c 和 protocol.c 中包含对应表。实际选项应随设备和模式更新，config_list 返回可用采样率，config_set 接收选择值，ch32h417_set_logic_params 将采样率转换成表中的分频索引。
+
+实操：在 PXView 中连接设备，分别选择 8 和 16 通道，比较 USB 2.0 下的采样率列表。不要将分频索引误当成 Hz。
+
+## 3. 命令与数据使用不同端点
+
+| 端点 | 用途 |
+| --- | --- |
+| 0x01 OUT | 主机发送命令 |
+| 0x81 IN | 设备返回命令响应 |
+| 0x82 IN | 逻辑采集数据 |
+
+ch32_usb_open 在 claim 前关闭 RAW_IO，避免短命令握手受包长对齐限制。ch32_usb_cmd_write/read 使用同步 Bulk 传输，而采集使用异步传输。
+
+<Mermaid chart={"sequenceDiagram\n participant H as PXView 驱动\n participant D as CH32H417\n H->>D: EP1 OUT A0 设置逻辑参数\n D-->>H: EP1 IN B0 状态响应\n H->>D: EP1 OUT A2 开始采集\n loop 采样流\n D-->>H: EP2 IN 逻辑数据\n end\n H->>D: EP1 OUT A3 停止采集"} />
+
+## 4. 实现并验证命令编码
+
+protocol.c 的 ch32h417_send_command 将命令、长度和数据放在固定 64 字节缓冲区。响应缓冲区为 32 字节；设置参数的响应码为 B0。
+
+```text
+OUT: [A0][02][08][分频索引][0 ... 0]
+ IN: [B0][长度][状态][响应数据 ...]
+```
+
+下载 [ch32_frame.py](/driver-labs/ch32_frame.py) 并运行：
+
+```bash
+python ch32_frame.py
+```
+
+该实验仅在内存中生成帧并校验响应，不会把示例参数发送给硬件。它同时演示新驱动应检查的响应长度、状态码和命令匹配。
+
+## 5. 数据接收与停止
+
+ch32_usb.h 定义实际传输队列为 8 个槽，每槽 64 KiB。完成回调将 actual_length 字节交给 ch32h417_handle_stream_data，再根据采集状态重新提交。
+
+<QueueLesson />
+
+阅读 ch32_usb.c 的 start、receive、stop 和 protocol.c 的 acquisition_start、finish_acquisition。特别关注异常退出与在途传输生命周期：新驱动不能在取消完成回调之前释放传输对象和缓冲区。
+
+## 6. 在真实设备上验收
+
+将已知频率、适当电压的数字信号与设备地线相连。选择低采样率和有限采样长度，开始采集。测量周期、检查通道映射和样本数；中途停止后再次采集，最后比较 USB 2.0 与 3.0 的配置列表。
+
+这一课的源码路径均来自当前仓库。对于新硬件，请从其固件协议重新定义端点和命令，不直接复制 CH32H417 的设备标识。

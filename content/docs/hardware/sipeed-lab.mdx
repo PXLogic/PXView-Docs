@@ -1,0 +1,44 @@
+---
+title: Sipeed SLogic 驱动实战
+description: 使用真实的通道与速率表，实现动态能力枚举。
+---
+
+## 1. 阅读型号表
+
+源码位于 libsigrok/src/hardware/sipeed-slogic-analyzer。protocol.h 的 slogic_model 把型号、PID、输入端点、最大带宽、通道表、采样率表以及远程操作回调集中在一个结构体中。
+
+这使多个型号共用驱动框架，而不必复制整个驱动。
+
+## 2. 计算当前允许的采样率
+
+api.c 的 SLogic Combo 8 通道表为 2、4、8，对应上限 160、80、40 MHz。SLogic 16U3 则区分 Windows 与其他平台：
+
+| 通道 | Windows | 其他平台 |
+| --- | --- | --- |
+| 4 | 400 MHz | 800 MHz |
+| 8 | 200 MHz | 400 MHz |
+| 16 | 100 MHz | 200 MHz |
+
+这是源码中的限值表，不是实测吞吐量。切换通道配置后，应从完整采样率表中过滤超出当前上限的值，保证 config_list 与 config_set 一致。
+
+## 3. 动手实现过滤
+
+```python
+rates = [5, 8, 10, 16, 20, 25, 32, 40, 50, 80, 100, 160, 200, 400, 800]
+limit = 200
+print([r for r in rates if r <= limit])
+```
+
+运行后最后一个值应为 200。将 limit 改为 100，观察列表缩短。真实驱动还需要在切换通道后校验原来选中的采样率。
+
+## 4. 采集与事件线程
+
+protocol.h 中 dev_context 保存每个设备的当前采样率、样本限制、预期带宽、libusb 事件线程、传输槽和 GAsyncQueue。NUM_MAX_TRANSFERS 为 16。
+
+从 api.c 的注册表进入 sipeed_slogic_acquisition_start 与 stop，再跟踪数据提交回调。驱动的工作是将设备原始格式转换为统一逻辑样本，而不是直接更新 GUI。
+
+## 5. 真机实验
+
+连接 SLogic，依次切换通道模式，记录可选采样率上限；用相同测试信号在不同模式采集。验证仍启用的物理通道没有因打包模式变化而错位，并测试连续开始/停止。
+
+与 [CH32H417 实战](/docs/hardware/ch32-lab) 对照：两者都使用动态配置，但前者按型号与通道表组织能力，后者还按 USB 连接速率选择采样率表。

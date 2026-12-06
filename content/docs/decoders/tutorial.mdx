@@ -1,0 +1,28 @@
+---
+title: 交互式解码器教程
+description: 逐步执行边沿等待、采样和位组装。
+---
+
+import { PulseLesson, ByteLesson } from '@/components/decoder-learning';
+
+## 第一课：识别一个脉冲
+
+解码器先等待上升沿，记住采样号；再等待下降沿，将两者相减得到宽度。点击“下一步”，观察代码、游标和注释如何变化。
+
+<PulseLesson />
+
+尝试改变宽度和采样率。思考：采样率提高十倍但采样点数不变，实际脉冲时间如何变化？
+
+## 第二课：将八个逻辑电平组成字节
+
+对于同步串行通信，数据位在约定的时钟边沿读取。下面每次点击“采样下一位”就读取一位数据，更新累积值。点击八个数字可以改变输入。
+
+<ByteLesson />
+
+默认位序为 MSB first，输入 00101010 的结果为 0x2A。将位序改为 LSB first 后，同样的波形会得到 0x54。
+
+这两个实验在浏览器中模拟解码算法。要运行完整解码器，请进入[Python 开发](/docs/decoders/python-decoder)或[C 开发](/docs/decoders/c-decoder)。
+
+## 第三课：实际通信协议
+
+继续完成 [UART 位中心采样](/docs/decoders/uart-lab)、[SPI 四种模式](/docs/decoders/spi-lab) 和 [I²C 地址与应答](/docs/decoders/i2c-lab) 的交互实验，再阅读完整 Python/C 源码。

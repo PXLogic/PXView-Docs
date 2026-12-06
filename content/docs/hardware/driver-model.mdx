@@ -1,0 +1,50 @@
+---
+title: libsigrok 驱动模型
+description: 理解驱动、设备实例、通道与会话之间的关系。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## 驱动与设备实例
+
+一个驱动可以识别多台同类设备。sr_dev_driver 描述驱动的回调表；sr_dev_inst 表示某一台具体设备；drv_context 保存驱动级上下文；dev_context 则由驱动自行定义，保存单台设备的采样率、连接状态及采集资源。
+
+<Mermaid chart={"flowchart TD\n A[PXView Core] --> B[sr_dev_driver]\n B --> C[drv_context]\n C --> D[sr_dev_inst A]\n C --> E[sr_dev_inst B]\n D --> F[dev_context]\n D --> G[channels]\n D --> H[session]"} />
+
+不要将单台设备的句柄、采集计数器或采样率保存为全局变量，否则两台同型号仪器会互相覆盖配置。
+
+## 源码组织
+
+在 libsigrok/src/hardware 下，每个驱动通常拥有独立目录：
+
+```text
+my-logic/
+  api.c       # 扫描、配置、打开关闭、回调注册
+  protocol.c  # 硬件协议、数据接收与采集
+  protocol.h  # 私有结构体、常量及内部函数
+```
+
+小型虚拟驱动也可以暂时放在一个 api.c 文件中。复杂 USB 驱动可以进一步拆出通信模块，例如 wch-ch32h417/ch32_usb.c。
+
+## 回调生命周期
+
+| 回调 | 职责 |
+| --- | --- |
+| init / cleanup | 创建与清理驱动上下文 |
+| scan | 返回发现的设备实例 |
+| dev_list / dev_clear | 枚举已发现实例、清理资源 |
+| dev_open / dev_close | 建立与释放实际连接 |
+| config_get / config_set / config_list | 读写参数、声明能力 |
+| dev_acquisition_start / dev_acquisition_stop | 启动、结束数据流 |
+
+标准辅助函数 std_init、std_cleanup、std_dev_list、std_scan_complete 和 std_dev_clear 可复用通用行为。私有结构体有额外资源时，通过 std_dev_clear_with_callback 释放内部资源，由标准函数释放 sdi->priv 本身。
+
+## 注册
+
+每个驱动定义静态 sr_dev_driver 结构体，再使用 SR_REGISTER_DEV_DRIVER 注册。PXView 使用 CMake 收集源码，静态链接时保留驱动注册段。具体步骤见[编译与测试](/docs/hardware/build)。
+
+## 阅读源码
+
+- libsigrok/src/hardware/demo/api.c：虚拟设备。
+- libsigrok/src/hardware/fx2lafw/api.c：标准 USB 逻辑分析仪。
+- libsigrok/src/std.c：通用辅助函数。

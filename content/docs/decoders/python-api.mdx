@@ -1,0 +1,149 @@
+---
+title: Python API 参考
+description: Python API 3 的常用方法、元数据和数据输出。
+---
+
+## 生命周期
+
+| 方法 | 调用时机与用途 |
+| --- | --- |
+| reset(self) | 初始化或重置实例状态 |
+| start(self) | 注册输出、读取配置 |
+| metadata(self, key, value) | 接收采样率等元数据 |
+| decode(self) | 消费原始逻辑采样 |
+| decode(self, ss, es, data) | 消费下层协议数据 |
+
+原始输入与堆叠输入使用不同的 decode 签名。具体开发过程见[Python 解码器开发](/docs/decoders/python-decoder)。
+
+## 等待和读取
+
+| 成员 | 用途 |
+| --- | --- |
+| self.wait(conditions) | 等待条件匹配，返回各通道电平 |
+| self.samplenum | 当前绝对采样号 |
+| self.matched | 匹配条件组位掩码 |
+| self.has_channel(index) | 检查通道是否映射 |
+| self.options[id] | 读取用户配置 |
+
+```python
+pins = self.wait([{0: 'r'}, {'skip': 100}])
+if self.matched & 1:
+    # 上升沿匹配
+    pass
+if self.matched & 2:
+    # 等待采样数条件匹配
+    pass
+```
+
+## 注册与输出
+
+```python
+self.out_ann = self.register(srd.OUTPUT_ANN)
+self.put(ss, es, self.out_ann, [0, ['Long text', 'Short']])
+```
+
+协议输出使用 OUTPUT_PYTHON；二进制输出使用 OUTPUT_BINARY，并声明 binary 类别；统计输出使用 OUTPUT_META，并在 register 中指定 meta 元组。
+
+## 常见错误
+
+- 将 wait 返回值误当成采样号：应读取 self.samplenum。
+- 将 matched 当成单一序号：它是位掩码。
+- 将输出 ID 当作注释类编号：它们来自不同的定义。
+- 忘记初始化实例状态：每次解码开始前应重置当前帧状态。
+
+接口定义见 libsigrokdecode/type_decoder.c、module_sigrokdecode.c；实际协议可通过[解码器查询](/docs/reference/decoder-schema)查看。
+
+
+## wait：条件语法与返回值
+
+```python
+pins = self.wait(conditions)
+```
+
+conditions 可省略，也可为字典或字典列表。一个字典内各条件为 AND；列表内各字典为 OR。返回值是按内部通道编号排列的当前电平元组。
+
+| 条件 | 含义 |
+| --- | --- |
+| r / f | 上升 / 下降沿 |
+| e | 任意边沿 |
+| h / l | 高 / 低电平 |
+| n | 无边沿 |
+| skip | 按采样间隔等待 |
+
+### 同时等待事件和超时
+
+```python
+pins = self.wait([{0: 'e'}, {'skip': 200}])
+if self.matched & 1:
+    # Signal edge.
+    pass
+if self.matched & 2:
+    # Sample timeout.
+    pass
+```
+
+skip 是采样数量而非毫秒。计算超时时应明确目标绝对采样号。不要使用 Python 的 time.sleep 等待输入。
+
+## register：建立输出流
+
+```python
+out = self.register(output_type, proto_id=None, meta=None)
+```
+
+| 参数 | 用途 |
+| --- | --- |
+| output_type | sigrokdecode 模块的 OUTPUT_* 常量 |
+| proto_id | 协议输出所关联的协议名称 |
+| meta | 统计输出的类型、名称与描述三元组 |
+
+返回输出 ID，保存至实例成员；每种数据形式注册独立的输出。
+
+## put：提交解码结果
+
+```python
+self.put(ss, es, output_id, data)
+```
+
+ss 和 es 是绝对采样号，output_id 来自 register，data 的结构取决于输出类型。
+
+### ANN：注释
+
+```python
+self.put(ss, es, self.out_ann, [0, ['Data: 0x96', '96']])
+```
+
+类别 0 对应 annotations 的第一个元素，不是 annotation_rows 的第一个元素。
+
+### PYTHON：协议数据
+
+```python
+self.put(ss, es, self.out_proto, ['DATA', 0x96])
+```
+
+上层以 decode(self, ss, es, data) 接收这个对象。命令字符串和数据结构由协议双方约定。
+
+### BINARY：字节流
+
+在类属性 binary 声明类别，例如 (('raw', 'Raw bytes'),)，注册 OUTPUT_BINARY 后输出：
+
+```python
+self.put(ss, es, self.out_binary, [0, bytes([0x96])])
+```
+
+### META：数值统计
+
+```python
+self.out_meta = self.register(
+    srd.OUTPUT_META, meta=(float, 'Frequency', 'Frequency in Hz'))
+self.put(ss, es, self.out_meta, 1000.0)
+```
+
+## metadata 与 has_channel
+
+metadata 的 key 为 srd.SRD_CONF_SAMPLERATE 时，value 为 Hz。将采样率存入实例，使用前检查是否有效。
+
+has_channel 的参数为内部索引，返回布尔值。可选通道没有映射时，不要对其建立边沿等待条件。
+
+## 实战索引
+
+[UART](/docs/decoders/uart-lab) 演示绝对采样目标与 skip；[SPI](/docs/decoders/spi-lab) 演示 OR 条件和选项；[I²C](/docs/decoders/i2c-lab) 演示多事件状态机。

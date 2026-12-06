@@ -1,0 +1,379 @@
+---
+title: 多层协议堆叠
+description: 从零编写一对上下层解码器，学习 Python 和 C 的协议事件接口。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+协议堆叠（Protocol stacking）把信号采样与高层语义分开。例如 I²C 解码器识别地址、数据和应答，LM75 解码器消费这些事件，将寄存器数据解释为温度。
+
+本章先实现一个简单的自定义协议：下层读取 CLK 和 DATA，每八位产生一个字节；上层把连续两个字节组合成大端 16 位整数。输入 0x12、0x34、0x56 时，下层显示三个字节，上层显示 Word: 0x1234，第三个字节留待下一字节到达。
+
+<Mermaid chart={"flowchart TD\n A[CLK / DATA 原始采样] --> B[stack_byte 下层]\n B --> C[字节注释 12 / 34 / 56]\n B -->|BYTE 结构化事件| D[stack_word 上层]\n D --> E[Word: 0x1234]"} />
+
+[下载完整 Python 双层模块](/stack_lesson_python.zip) · [下层 C 源码](/stack_byte_c.c) · [上层 C 源码](/stack_word_c.c) · [测试脚本](/stack_lesson_test.py)
+
+## 1. 先设计上下层契约
+
+| 属性 | 下层 | 上层 |
+| --- | --- | --- |
+| ID（Python） | stack_byte | stack_word |
+| ID（C） | stack_byte_c | stack_word_c |
+| inputs | logic | stack_byte |
+| outputs | stack_byte | 无 |
+| 物理通道 | CLK、DATA | 无 |
+| 事件 | BYTE + 一个无符号 8 位整数 | 接收 BYTE |
+| 采样范围 | 一个字节首尾采样位置 | 两个字节的完整范围 |
+
+注意：协议名称与解码器 ID 是不同概念。C 下层 ID 带 _c，但 outputs 仍然声明 stack_byte。上层的 inputs 必须与该协议名称匹配。
+
+本例假定采集从字节边界开始，没有片选、帧头或校验；真实协议需要定义对应的边界与异常恢复事件。
+
+## 2. Python：创建下层模块
+
+先建立目录：
+
+```text
+stack_byte/
+  __init__.py
+  pd.py
+stack_word/
+  __init__.py
+  pd.py
+```
+
+两个 __init__.py 内容相同：
+
+```python
+from .pd import Decoder
+```
+
+### 声明协议与通道
+
+下层 pd.py 中定义 outputs，而不是只声明注释：
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'stack_byte'
+    name = 'Stack byte'
+    longname = 'Stack byte source'
+    desc = 'Read eight bits and emit a byte event.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = ['stack_byte']
+    tags = ['Util']
+    options = ()
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    annotations = (('byte', 'Byte'),)
+    annotation_rows = (('bytes', 'Bytes', (0,)),)
+```
+
+### 注册两种输出
+
+继续在 Decoder 类中添加：
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out_ann = self.out_proto = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+        self.out_proto = self.register(srd.OUTPUT_PYTHON)
+```
+
+OUTPUT_ANN 给人看；OUTPUT_PYTHON 给上层解码器消费。两者分别注册并保存各自的 ID。
+
+### 采集并发送字节
+
+```python
+    def decode(self):
+        while True:
+            value = 0
+            for i in range(8):
+                clk, data = self.wait({0: 'r'})
+                if i == 0:
+                    ss = self.samplenum
+                value = (value << 1) | data
+            es = self.samplenum
+            self.put(ss, es, self.out_ann, [0, [f'0x{value:02X}']])
+            self.put(ss, es, self.out_proto, ['BYTE', value])
+```
+
+最后一条 put 是堆叠的关键：传递的是 Python 列表中的命令与整数，而不是注释文本。每个字节的起止采样号同时传给上层。
+
+## 3. Python：创建上层模块
+
+上层 stack_word/pd.py 使用同一 API，但输入不再是 logic，也没有 channels 属性。
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'stack_word'
+    name = 'Stack word'
+    longname = 'Stack word consumer'
+    desc = 'Combine two byte events into a big-endian word.'
+    license = 'gplv2+'
+    inputs = ['stack_byte']
+    outputs = []
+    tags = ['Util']
+    options = ()
+    annotations = (('word', 'Word'),)
+    annotation_rows = (('words', 'Words', (0,)),)
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.first = None
+        self.ss = 0
+        self.out_ann = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+
+    def decode(self, ss, es, data):
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            return
+        cmd, value = data
+        if cmd != 'BYTE' or type(value) is not int or not 0 <= value <= 255:
+            return
+        if self.first is None:
+            self.first = value
+            self.ss = ss
+            return
+        word = (self.first << 8) | value
+        self.put(self.ss, es, self.out_ann, [0, [f'Word: 0x{word:04X}']])
+        self.first = None
+```
+
+与下层不同，上层 decode(self, ss, es, data) 每收到一个事件被调用一次，不需要 while True 或 self.wait。第一次调用保存高字节及起点，第二次调用组合数据并输出，然后清空待组合字节。使用 None 而非 0 判断有没有待处理字节，因为 0x00 也是有效数据。
+
+## 4. C：定义下层发送端
+
+C 模块的完整文件可下载：[stack_byte_c.c](/stack_byte_c.c)。
+
+### 声明输出协议
+
+```c
+static const char *inputs[] = {"logic", NULL};
+static const char *outputs[] = {"stack_byte", NULL};
+```
+
+在 C_DECODER_DEFINE 的描述中连接：
+
+```c
+.inputs = inputs, .num_inputs = 1,
+.outputs = outputs, .num_outputs = 1,
+```
+
+### 保存输出 ID
+
+```c
+typedef struct {
+    int out_ann, out_proto;
+} byte_state;
+
+static void start(struct srd_decoder_inst *di)
+{
+    byte_state *s = c_decoder_get_private(di);
+    if (!s) return;
+    s->out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "stack_byte");
+    s->out_proto = c_reg_out(di, SRD_OUTPUT_PROTO, "stack_byte");
+}
+```
+
+reset 分配或复用 byte_state，将两个输出 ID 初始化为 -1；destroy 释放实例状态。
+
+### 实现原始采样与协议输出
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    byte_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0 || s->out_proto < 0) return;
+    while (1) {
+        unsigned value = 0;
+        uint64_t ss = 0;
+        for (int i = 0; i < 8; ++i) {
+            if (c_wait(di, CW_R(0), CW_END) != SRD_OK) return;
+            if (!i) ss = di_samplenum(di);
+            value = (value << 1) | c_pin(di, 1);
+        }
+        uint64_t es = di_samplenum(di);
+        char text[16];
+        snprintf(text, sizeof(text), "0x%02X", value);
+        c_put(di, ss, es, s->out_ann, 0, text);
+        c_proto(di, ss, es, s->out_proto, "BYTE", C_U8(value), C_END);
+    }
+}
+```
+
+C_U8 构造带类型的 8 位字段，C_END 结束变参列表。c_proto 的命令、字段顺序和类型构成上下层共同的接口。
+
+## 5. C：定义上层接收端
+
+完整文件：[stack_word_c.c](/stack_word_c.c)。
+
+### 声明输入和实例状态
+
+```c
+static const char *inputs[] = {"stack_byte", NULL};
+
+typedef struct {
+    int out_ann;
+    int have_first;
+    uint8_t first;
+    uint64_t ss;
+} word_state;
+```
+
+上层不声明物理通道。在 reset 中把 have_first 清零，start 中注册注释输出，destroy 中释放状态。have_first 与 first 分开，避免把有效字节 0 当成空状态。
+
+### 接收协议事件
+
+```c
+static void decode_upper(struct srd_decoder_inst *di,
+                         uint64_t ss, uint64_t es, const char *cmd,
+                         const c_field *fields, int n_fields)
+{
+    word_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0 || !cmd || strcmp(cmd, "BYTE") != 0)
+        return;
+    if (!fields || n_fields != 1 || fields[0].type != C_FIELD_U8)
+        return;
+
+    uint8_t value = fields[0].u8;
+    if (!s->have_first) {
+        s->first = value;
+        s->ss = ss;
+        s->have_first = 1;
+        return;
+    }
+
+    unsigned word = ((unsigned)s->first << 8) | value;
+    char text[32];
+    snprintf(text, sizeof(text), "Word: 0x%04X", word);
+    c_put(di, s->ss, es, s->out_ann, 0, text);
+    s->have_first = 0;
+}
+```
+
+接收方首先检查命令、字段数量及类型，再读取联合体成员。不要把字段指针保存到下一次回调；本例只保存值。
+
+### 注册上层回调
+
+```c
+C_DECODER_DEFINE(stack_word,
+    .id = "stack_word_c", .name = "Stack word (C)",
+    .longname = "Stack word consumer (C)", .desc = "Combine byte events.",
+    .license = "gplv2+",
+    .inputs = inputs, .num_inputs = 1,
+    .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 1,
+    .annotation_rows = rows, .num_annotation_rows = 1,
+    .state_size = sizeof(word_state),
+    .reset = reset, .start = start,
+    .decode_upper = decode_upper, .destroy = destroy
+)
+```
+
+这里设置 decode_upper，而不是原始采样入口 decode。labels、rows、tags 与生命周期函数在下载的完整文件中均已定义。
+
+## 6. 在 PXView 中连接两层
+
+Python：解压 ZIP，分别导入 stack_byte 与 stack_word 两个目录。C：按 [C 解码器快速入门](/docs/decoders/c-decoder) 编译两个模块并放入 C 解码器搜索目录。
+
+在协议解码面板添加下层，映射 CLK、DATA；通过协议堆叠选择上层 Stack word。上层不需要绑定物理通道。如果界面根据上层自动建立下层依赖，请确认选中的下层是本例的 Stack byte。
+
+运行时应看到下层字节注释和上层 Word 注释。两套语言优先分别使用 Python→Python、C→C 组合。
+
+## 7. 不连接硬件，运行双层测试
+
+将 Python ZIP 解压到一个独立目录 LESSONS，将两个 C 源码及测试脚本也放入该目录。
+
+```bash
+LESSONS=/path/to/lessons
+python "$LESSONS/stack_lesson_test.py"
+PY_DECODERS_PATH="$LESSONS" ./build.dir/decoder_test.exe \
+  -d stack_word -t "$LESSONS/stack_case" --python
+```
+
+测试配置中的主解码器是最上层，stack 列表由下至上列出此前的各层：
+
+```json
+{
+  "decoder": "stack_word",
+  "samplerate": 1000000,
+  "num_channels": 2,
+  "sample_count": 260,
+  "channels": {},
+  "stack": [
+    {"id": "stack_byte", "channels": {"clk": 0, "data": 1}}
+  ]
+}
+```
+
+C 版本在 Windows UCRT64 Bash 中编译测试：
+
+```bash
+python "$LESSONS/stack_lesson_test.py" --c
+mkdir -p "$LESSONS/c_modules"
+for id in stack_byte_c stack_word_c; do
+  gcc -std=c11 -shared -DSRD_C_DECODER_DLL \
+    -Ilibsigrokdecode -Icommon \
+    "$LESSONS/$id.c" libsigrokdecode/c_decoder_api.c \
+    -o "$LESSONS/c_modules/lib$id.dll" $(pkg-config --cflags --libs glib-2.0)
+done
+C_DECODERS_PATH="$LESSONS/c_modules" ./build.dir/decoder_test.exe \
+  -d stack_word_c -t "$LESSONS/stack_case_c"
+```
+
+两个版本的测试均通过，260 个采样点产生四条注释：
+
+| 层级 | 起点 | 终点 | 文本 |
+| --- | --- | --- | --- |
+| 下层 | 15 | 85 | 0x12 |
+| 下层 | 95 | 165 | 0x34 |
+| 上层 | 15 | 165 | Word: 0x1234 |
+| 下层 | 175 | 245 | 0x56 |
+
+第三个字节没有配对，因此上层不输出第二个 Word。
+
+## 8. Python 与 C 能否混合堆叠
+
+| 下层 → 上层 | 当前引擎 |
+| --- | --- |
+| Python → Python | 支持 |
+| C → C | 支持 |
+| Python → C | 提供 Python 对象到 C 字段的桥接，需匹配实际字段类型 |
+| C → Python | 不支持，srd_inst_stack 拒绝连接 |
+
+Python→C 时，不能假定普通 Python int 必定转换成 C_FIELD_U8；应按桥接规则接收并验证范围。上面的教学测试针对同语言堆叠。
+
+## 9. 扩展到真实 I²C 器件
+
+仓库中的 I²C 下层提供 START、START REPEAT、ADDRESS READ、ADDRESS WRITE、DATA READ、DATA WRITE、ACK、NACK、STOP 等事件。上层不必重新识别 SCL/SDA 波形，只需要维护设备地址、寄存器和数据状态。
+
+例如读取地址为 0x48 的温度设备时，先判断地址事件，再按设备手册解释数据。不同器件共享同一个 I²C 下层，但上层各自维护协议状态。
+
+源码参考：libsigrokdecode/decoders/i2c/pd.py、decoders/lm75/pd.py、c_decoders/i2c_c.c、c_decoders/lm75_c.c，以及 instance.c 中的 srd_inst_stack。
+
+## 10. 常见错误与练习
+
+- 上层不显示：检查上下层 inputs/outputs 字符串、事件名、字段类型和输出注册。
+- 上层重复读取逻辑波形：使用 Python 的 decode(self, ss, es, data) 或 C 的 decode_upper。
+- 注释位置错误：保存第一个字段的起点，使用最后一个字段的终点。
+- 帧边界串联错误：增加 FRAME_START / FRAME_END 事件，并在边界清除不完整的状态。
+
+练习：为下层增加 FRAME_START 和 FRAME_END，令上层仅在一个帧内组合字节。再添加第三层，把上层 Word 作为结构化事件输出，实现三层协议堆叠。

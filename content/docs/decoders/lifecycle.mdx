@@ -1,0 +1,141 @@
+---
+title: 解码器生命周期
+description: 从加载定义到创建实例、开始解码和释放状态。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+<Mermaid chart={"flowchart TD\n A[加载协议定义] --> B[创建实例]\n B --> C[reset 初始化状态]\n C --> D[配置与元数据]\n D --> E[start 注册输出]\n E --> F[decode 消费采样]\n F --> G[结束或终止]\n G --> H[重置或释放实例]"} />
+
+## 定义与实例
+
+类属性或 C 描述结构定义协议的公共元数据；实例状态保存当前帧、字节、采样位置和用户选项。同一协议可以添加多次，彼此不能共享可变的解码状态。
+
+## Python
+
+reset 初始化成员；metadata 接收采样率；start 注册输出并读取选项；decode 消费采样。不要把当前帧状态写成类级可变列表，也不要在 reset 中沿用旧帧。
+
+## C
+
+reset 分配或复用实例状态，start 注册输出，decode 等待和处理采样，destroy 释放资源。通过 c_decoder_get_private / c_decoder_set_private 保存实例私有状态。
+
+如果使用 C_DECODER_STATE 宏，额外动态分配的缓冲区仍需要匹配的释放逻辑。
+
+## 测试重置
+
+使用同一组数据连续执行两次。如果第二次的字节计数或输出不同，首先检查 reset 是否清除了所有跨帧状态、采样起点及计数器。
+
+
+## 实例：为每个解码器保存独立状态
+
+假设解码器统计八个数据位并输出一个字节。以下 Python 和 C 片段分别展示实例创建、初始化、注册、解码与释放，通道为 CLK、DATA，注释类别为 0。
+
+### Python
+
+```python
+def __init__(self):
+    self.reset()
+
+def reset(self):
+    self.value = 0
+    self.count = 0
+    self.ss = None
+    self.out_ann = None
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+
+def decode(self):
+    while True:
+        clk, data = self.wait({0: 'r'})
+        if self.count == 0:
+            self.ss = self.samplenum
+        self.value = (self.value << 1) | data
+        self.count += 1
+        if self.count == 8:
+            self.put(self.ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{self.value:02X}']])
+            self.value = self.count = 0
+```
+
+每次实例拥有自己的 self.value 和 self.count。输出完整字节时只清除帧状态，不重新注册输出。
+
+### C：状态结构
+
+```c
+typedef struct {
+    unsigned value;
+    unsigned count;
+    uint64_t ss;
+    int out_ann;
+} decoder_state;
+```
+
+### C：初始化及释放
+
+```c
+static void reset(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s)
+            return;
+        c_decoder_set_private(di, s);
+    }
+    s->value = s->count = 0;
+    s->ss = 0;
+    s->out_ann = -1;
+}
+
+static void start(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (s)
+        s->out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "demo");
+}
+
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+```
+
+calloc 和 free 需要 stdlib.h。reset 支持已存在的状态，避免再次初始化时覆盖原有指针。
+
+### C：解码回调
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0)
+        return;
+
+    while (1) {
+        if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+            return;
+        if (s->count == 0)
+            s->ss = di_samplenum(di);
+        s->value = (s->value << 1) | c_pin(di, 1);
+        if (++s->count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", s->value);
+            c_put(di, s->ss, di_samplenum(di), s->out_ann, 0, text);
+            s->value = s->count = 0;
+        }
+    }
+}
+```
+
+在描述结构中连接 .state_size、.reset、.start、.decode 和 .destroy。完整导出结构见 [C 解码器快速入门](/docs/decoders/c-decoder)。
+
+## 两种状态的区别
+
+| 状态 | 何时清除 | 示例 |
+| --- | --- | --- |
+| 实例状态 | reset 或 destroy | 输出 ID、配置缓存、采样率 |
+| 帧状态 | 新帧开始或旧帧结束 | 位计数、数据值、帧起点 |
+
+不要在每个字节结束时调用 reset；不要把 value/count 写成跨实例共享的全局变量。输入块边界也不等于帧边界。

@@ -1,0 +1,40 @@
+---
+title: 交互式驱动教程
+description: 在浏览器中一步一步模拟 USB 枚举、数据传输、取消和结束采集。
+---
+
+import { UsbLesson, LayoutLesson, QueueLesson, RawIoLesson, CaptureLesson } from '@/components/hardware-learning';
+
+## 第一课：发现设备
+
+<UsbLesson />
+
+选择 USB 2.0 后逐步操作，再改为 USB 3.0。CH32H417 驱动识别 1A86:5537 和 1A86:5538，实际连接速度由 libusb_get_device_speed 获取。命令通过 EP1 发送与接收，逻辑采集数据通过 EP2 IN 返回。
+
+## 第二课：将采样送入会话
+
+<LayoutLesson />
+
+SPLIT 使用 64 字节表示 64 个双通道采样，CROSS 使用两个 8 字节通道块表达相同的 64 个采样。切换布局并改变信号周期，观察缓冲区如何变化。
+
+## 第三课：保持传输队列
+
+<QueueLesson />
+
+选择四个槽位，启动采集，执行三次完成并重新提交：共收到 192 KiB，仍有四个请求在途。请求停止后处理四次取消回调，才可以释放全部资源。
+
+## 第四课：Windows RAW_IO
+
+<RawIoLesson />
+
+RAW_IO 开启且最大包长 1024 时，16 字节读取不满足对齐要求；改成 1024 字节则满足。关闭 RAW_IO 后短读取不再受这一长度约束。这就是 PXLogic 和 CH32H417 在 claim 前关闭默认策略的原因。
+
+## 第五课：有限与持续采集
+
+<CaptureLesson />
+
+Buffer 模式采集到示例容量后停止；Stream 模式持续累积数据，直到用户点击停止。
+
+这些实验运行在浏览器内，用于解释驱动机制，不访问本机 USB，也不代替实际设备的采集测试。
+
+下一步：[硬件采样原理](/docs/hardware/sampling)。

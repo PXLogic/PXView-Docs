@@ -1,0 +1,19 @@
+---
+title: 解码器查询
+description: 查询公开 C 与 Python 解码器的通道、选项、注释和协议元数据。
+full: true
+---
+
+import { DecoderExplorer } from '@/components/decoder-explorer';
+
+按协议名称、ID、通道或选项搜索，选择实现类型与协议分类，点击左侧解码器查看详细信息。
+
+<DecoderExplorer />
+
+## 数据来源
+
+数据来自公开源码及本地 PXView 解码引擎的只读元数据快照，网页查询不连接设备。维护者可在文档目录运行 `python generate_decoder_catalog.py --runtime` 更新 JSON（需要本地 PXView MCP 服务运行）；不带参数则仅静态提取。未匹配的条目保留静态信息，实际配置以运行时为准。
+
+- [原始解码器 JSON](/decoder-catalog.json)
+- [解码器开发](/docs/decoders)
+- [MCP API Explorer](/docs/reference/mcp-schema)

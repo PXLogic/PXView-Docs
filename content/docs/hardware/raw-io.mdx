@@ -1,0 +1,26 @@
+---
+title: 高速传输与 RAW_IO
+description: Windows 定制 libusb 的默认策略、短寄存器访问和实际驱动差异。
+---
+
+import { RawIoLesson, QueueLesson } from '@/components/hardware-learning';
+
+<RawIoLesson />
+
+PXLogic/libusb 的 event-abstraction-v4 分支在 libusb_open 中设置 raw_io_default = 1；winusbx_configure_endpoints 在 claim 时应用该策略。fx2lafw 的多传输采集管线直接依赖默认开启。
+
+PXLogic 的 16 字节寄存器读取不能满足 512 或 1024 字节的包长约束，而且 claim 后 TRUE→FALSE 切换存在兼容问题。因此 scan 和正常 open 都在 claim 前调用 libusb_set_raw_io_default(handle, 0)。USB 3.0 链路容错也是其选择默认 WinUSB 调度策略的原因。采集使用 0x82 上四个异步传输。
+
+CH32H417 的 ch32_usb_open 同样在 claim 前关闭 RAW_IO，原因是 EP1 的短命令握手需要非对齐传输。
+
+| 路径 | RAW_IO |
+| --- | --- |
+| fx2lafw | 默认开启 |
+| PXLogic | claim 前关闭 |
+| CH32H417 | claim 前关闭 |
+
+<QueueLesson />
+
+异步提交多个请求不等于启用 RAW_IO。关闭 RAW_IO 后，应用仍可提交多个 libusb transfer，由 WinUSB 默认策略调度。
+
+实践：在本页实验中对比 16 字节与 64 KiB 读取，再到实际驱动检查 claim 之前的配置顺序。完整的平台实现见[设备兼容性与 USB 通信](/docs/hardware/connection)。

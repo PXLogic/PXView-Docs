@@ -1,0 +1,59 @@
+---
+title: 设备配置与通道
+description: 使用 SR_CONF、GVariant 和通道列表声明硬件能力。
+---
+
+## 创建通道
+
+扫描时使用 sr_channel_new 创建逻辑通道，函数会将通道加入设备：
+
+```c
+for (int i = 0; i < 8; i++) {
+    char name[16];
+    g_snprintf(name, sizeof(name), "D%d", i);
+    sr_channel_new(sdi, i, SR_CHANNEL_LOGIC, TRUE, name);
+}
+```
+
+通道 index 是物理信号标识，不是界面显示位置。采集前读取 sdi->channels 的 enabled 状态，并确保数据位序与接收端约定一致。
+
+## 声明设备能力
+
+```c
+static const uint32_t scanopts[] = { SR_CONF_CONN };
+static const uint32_t drvopts[] = { SR_CONF_LOGIC_ANALYZER };
+static const uint32_t devopts[] = {
+    SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+    SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET,
+};
+```
+
+SCAN_OPTIONS 是扫描条件，DEVICE_OPTIONS 描述设备配置能力。GET、SET、LIST 分别表示可读取、可设置、可枚举。声明的能力必须与实现一致；上游 0.6.0 的配置入口会检查能力表。
+
+## GVariant 数据类型
+
+| 配置项 | 常见类型 |
+| --- | --- |
+| SR_CONF_SAMPLERATE | uint64，Hz |
+| SR_CONF_LIMIT_SAMPLES | uint64，样本数 |
+| SR_CONF_CAPTURE_RATIO | uint64，百分比 |
+| SR_CONF_CONN | string，连接条件 |
+| SR_CONF_TRIGGER_MATCH | int32 数组 |
+
+具体键类型应查看 libsigrok 的配置定义及已有驱动。
+
+```c
+case SR_CONF_SAMPLERATE:
+    *data = g_variant_new_uint64(devc->samplerate);
+    return SR_OK;
+```
+
+config_set 使用 g_variant_get_uint64 读取参数，并检查该采样率是否位于支持列表。config_list 使用 STD_CONFIG_LIST 返回能力清单，使用 std_gvar_samplerates 返回实际支持的采样率列表。
+
+不要声明硬件不具有的 PXLogic 专用配置键。对于通道数与采样率相互限制的设备，应根据当前配置动态返回可选范围。
+
+## PXView 配置边界
+
+驱动负责设备能力与硬件状态；PXView 的 SessionDocument 保存每个标签页的配置意图。驱动不要直接调用 GUI 或修改标签页状态。通过标准配置接口将结果提供给 Core。
+
+参考 fx2lafw/api.c 的 config_get/set/list，以及 wch-ch32h417/api.c 的动态采样率列表。

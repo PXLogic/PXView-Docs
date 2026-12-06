@@ -1,0 +1,29 @@
+---
+title: 真实驱动案例
+description: 按开发目标选择 PXView 仓库中的参考驱动。
+---
+
+## 从哪个驱动开始
+
+| 驱动 | 适合学习 |
+| --- | --- |
+| demo | 虚拟设备、配置、定时采样、软件触发 |
+| fx2lafw | USB 枚举、固件、标准逻辑数据、多传输采集 |
+| wch-ch32h417 | USB 2/3 枚举、型号匹配、独立通信模块 |
+| sipeed-slogic-analyzer | 动态采样率、通道模式、USB 事件处理 |
+| pxlogic | 专用寄存器协议、RAW_IO 策略、高速通道分块数据 |
+
+## 推荐阅读顺序
+
+先读各驱动 api.c 末尾的 sr_dev_driver 注册表，从 scan、config_get/set/list 追踪到 open 和 start。再读 protocol.h 私有结构体，最后追踪 protocol.c 的数据接收与结束路径。
+
+CH32H417 的 ch32_usb.c 将通信和设备协议分离，适合作为复杂 USB 驱动的结构参考。PXLogic 的设备打开与扫描在 claim 前关闭 RAW_IO；fx2lafw 则依赖默认开启的 RAW_IO 多传输管线。详见[驱动架构与设备兼容性](/docs/hardware/connection)。
+
+开发新设备时优先复用标准配置键和 SPLIT 数据格式，只有固件协议真正需要时才使用 PXView 专用扩展。
+
+## 相关项目
+
+- [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok)：PXView 驱动分支。
+- [sigrok](https://sigrok.org/)：上游设备生态。
+- [PXLogic/libusb](https://github.com/PXLogic/libusb)：Windows 定制 USB 通信库。
+- [解码器开发](/docs/decoders)：原始数据之后的协议解析。

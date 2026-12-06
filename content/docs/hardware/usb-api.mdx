@@ -1,0 +1,95 @@
+---
+title: libusb API 参考
+description: USB 设备枚举、接口管理、同步命令、异步数据传输和 Windows 扩展接口。
+---
+
+## 设备枚举
+
+```c
+ssize_t libusb_get_device_list(libusb_context *ctx, libusb_device ***list);
+void libusb_free_device_list(libusb_device **list, int unref_devices);
+int libusb_get_device_descriptor(libusb_device *dev,
+    struct libusb_device_descriptor *desc);
+libusb_device *libusb_ref_device(libusb_device *dev);
+void libusb_unref_device(libusb_device *dev);
+```
+
+ctx 是 libusb 上下文；驱动通常复用 drvc->sr_ctx->libusb_ctx。get_device_list 返回设备数量或负错误码。释放列表时传入 1 可释放列表持有的引用；如果设备实例仍需保存指针，应持有自己的引用。
+
+参考 [USB 通信基础](/docs/hardware/usb-basics) 和 [CH32H417 实战](/docs/hardware/ch32-lab)。
+
+## 打开、声明接口、关闭
+
+```c
+int libusb_open(libusb_device *dev, libusb_device_handle **handle);
+int libusb_claim_interface(libusb_device_handle *handle, int interface_number);
+int libusb_release_interface(libusb_device_handle *handle, int interface_number);
+void libusb_close(libusb_device_handle *handle);
+```
+
+open 成功后获得句柄。claim 使用描述符定义的接口编号，不是端点地址。失败时释放已取得的资源。关闭前先完成全部采集传输与回调，再 release 和 close。
+
+## 同步传输
+
+```c
+int libusb_bulk_transfer(libusb_device_handle *handle,
+    unsigned char endpoint, unsigned char *data,
+    int length, int *transferred, unsigned int timeout);
+```
+
+endpoint 的最高位区分 IN/OUT；length 单位为字节，transferred 是实际完成的长度，timeout 单位为毫秒。成功返回 0，失败返回负错误码。即使成功也需要判断实际长度是否符合协议。
+
+```c
+int actual = 0;
+int ret = libusb_bulk_transfer(handle, ep, buffer, expected, &actual, 500);
+if (ret != 0 || actual != expected)
+    return SR_ERR;
+```
+
+这里假定固定长度协议；允许短包的协议应按真实长度解析。
+
+## 异步传输
+
+```c
+struct libusb_transfer *libusb_alloc_transfer(int iso_packets);
+int libusb_submit_transfer(struct libusb_transfer *transfer);
+int libusb_cancel_transfer(struct libusb_transfer *transfer);
+void libusb_free_transfer(struct libusb_transfer *transfer);
+```
+
+Bulk 使用 alloc_transfer(0)，通过 libusb_fill_bulk_transfer 填入句柄、端点、缓冲、长度、回调、用户上下文与超时。提交成功不代表传输已完成；回调依据 status 与 actual_length 处理结果。cancel 同样异步，必须等取消完成回调后才能释放相应资源。
+
+| 状态 | 处理 |
+| --- | --- |
+| LIBUSB_TRANSFER_COMPLETED | 处理实际接收字节，运行中可再次提交 |
+| LIBUSB_TRANSFER_CANCELLED | 退出，不再次提交 |
+| LIBUSB_TRANSFER_NO_DEVICE | 进入设备断开清理路径 |
+| LIBUSB_TRANSFER_TIMED_OUT | 按采集协议决定重试或结束 |
+| LIBUSB_TRANSFER_STALL | 按协议恢复或停止 |
+
+## 事件循环
+
+```c
+int libusb_handle_events_timeout_completed(libusb_context *ctx,
+    struct timeval *tv, int *completed);
+```
+
+通过已有事件源或驱动事件线程派发回调。CH32H417 使用 usb_source_add 和 ch32_usb_event。不要在同一传输的完成回调中等待自身完成。
+
+## Windows 定制接口
+
+PXView 的 libusb fork 提供 libusb_set_raw_io_default 和 libusb_set_raw_io。前者在 claim 前确定句柄的默认策略，后者操作指定端点。普通系统 libusb 不提供这些扩展接口；项目驱动使用 HAVE_LIBUSB_OS_HANDLE 进行条件编译。
+
+```c
+#ifdef HAVE_LIBUSB_OS_HANDLE
+libusb_set_raw_io_default(handle, 0);
+#endif
+```
+
+PXLogic 与 CH32H417 的短命令协议使用上述策略；fx2lafw 依赖默认开启的 RAW_IO 流式管线。详见 [RAW_IO](/docs/hardware/raw-io)。
+
+## 错误排查
+
+libusb_error_name(ret) 可将错误码转换为名称。ACCESS 通常涉及权限或系统驱动；NO_DEVICE 表示设备已离开；TIMEOUT 应结合协议预期判断。接口占用、错误端点与固件协议不匹配需要分别排查。
+
+接口声明以仓库 libusb/libusb/libusb.h 为准。

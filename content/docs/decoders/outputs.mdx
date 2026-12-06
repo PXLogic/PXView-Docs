@@ -1,0 +1,189 @@
+---
+title: 注释与输出
+description: 让解码结果显示在波形上，或传递给其他解码器。
+---
+
+## 注释的三个组成部分
+
+注释由起止采样号、类别、文本组成。引擎根据采样范围绘制注释，annotation_rows 决定同类注释放在哪一行。
+
+```python
+annotations = (('data', 'Data'), ('error', 'Error'))
+annotation_rows = (
+    ('data', 'Data', (0,)),
+    ('errors', 'Errors', (1,)),
+)
+```
+
+在 start 中注册输出：
+
+```python
+self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+输出一个字节：
+
+```python
+self.put(100, 180, self.out_ann, [0, ['Data: 0x2A', '2A']])
+```
+
+0 是类别编号，而 self.out_ann 是输出流 ID。长短文本允许前端按缩放级别选择显示内容。
+
+C 版使用 c_reg_out 和 c_put：
+
+```c
+int out = c_reg_out(di, SRD_OUTPUT_ANN, "demo");
+c_put(di, 100, 180, out, 0, "Data: 0x2A");
+```
+
+## 选择正确的输出
+
+| 类型 | 用途 |
+| --- | --- |
+| ANN | 波形注释 |
+| PROTO / PYTHON | 上层协议消费结构化事件 |
+| BINARY | 二进制数据 |
+| META | 统计或元数据 |
+
+显示文字不是协议堆叠接口。需要继续解析时，设计稳定的命令与字段，阅读[多层协议堆叠](/docs/decoders/stacking)。
+
+
+## 实例一：多行注释
+
+将正常数据和错误分配到不同的显示行。
+
+### Python
+
+```python
+annotations = (
+    ('data', 'Data'),
+    ('error', 'Error'),
+)
+annotation_rows = (
+    ('data', 'Data', (0,)),
+    ('error', 'Error', (1,)),
+)
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+
+def emit_byte(self, ss, es, value, valid):
+    if valid:
+        self.put(ss, es, self.out_ann,
+                 [0, [f'Data: 0x{value:02X}', f'{value:02X}']])
+    else:
+        self.put(ss, es, self.out_ann,
+                 [1, ['Invalid frame', 'Error']])
+```
+
+### C
+
+```c
+enum { ANN_DATA, ANN_ERROR };
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"},
+};
+static const int data_classes[] = {ANN_DATA};
+static const int error_classes[] = {ANN_ERROR};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", data_classes, 1},
+    {"error", "Error", error_classes, 1},
+};
+```
+
+描述结构中设置 .ann_labels = labels、.num_annotations = 2、.annotation_rows = rows、.num_annotation_rows = 2。
+
+```c
+static void emit_byte(struct srd_decoder_inst *di, int out,
+                      uint64_t ss, uint64_t es,
+                      unsigned value, int valid)
+{
+    if (valid) {
+        char text[32], short_text[8];
+        snprintf(text, sizeof(text), "Data: 0x%02X", value);
+        snprintf(short_text, sizeof(short_text), "%02X", value);
+        c_put(di, ss, es, out, ANN_DATA, text, short_text);
+    } else {
+        c_put(di, ss, es, out, ANN_ERROR, "Invalid frame", "Error");
+    }
+}
+```
+
+当 value=42、valid 为真时，长文本为 Data: 0x2A，短文本为 2A；否则输出 Error 行。多个文本变体对应同一条注释，而不是多条注释。
+
+## 实例二：同时显示并传递协议数据
+
+同一个字节可以既显示在波形上，又发送给上层。下层描述应声明输出协议 demo_bus，上层声明输入 demo_bus。
+
+### Python
+
+```python
+outputs = ['demo_bus']
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+    self.out_proto = self.register(srd.OUTPUT_PYTHON)
+
+def emit(self, ss, es, byte):
+    self.put(ss, es, self.out_ann, [0, [f'0x{byte:02X}']])
+    self.put(ss, es, self.out_proto, ['DATA', byte])
+```
+
+### C
+
+```c
+static const char *outputs[] = {"demo_bus", NULL};
+
+/* In start(), save both IDs in the instance state. */
+int out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "demo_bus");
+int out_proto = c_reg_out(di, SRD_OUTPUT_PROTO, "demo_bus");
+
+/* In decode(), use the saved IDs. */
+char text[16];
+snprintf(text, sizeof(text), "0x%02X", byte);
+c_put(di, ss, es, out_ann, 0, text);
+c_proto(di, ss, es, out_proto, "DATA", C_U8(byte), C_END);
+```
+
+在 C 描述结构中设置 .outputs = outputs、.num_outputs = 1。协议消费者不必解析显示文字，直接读取类型化字段。
+
+## 实例三：二进制和统计输出
+
+在 Python 类中声明 binary = (('raw', 'Raw bytes'),)，并在 C 描述结构中声明对应的 binary 类别，随后注册二进制流及数值流。
+
+### Python
+
+```python
+self.out_bin = self.register(srd.OUTPUT_BINARY)
+self.out_meta = self.register(
+    srd.OUTPUT_META, meta=(float, 'Frequency', 'Frequency in Hz'))
+
+self.put(ss, es, self.out_bin, [0, bytes([0x2A])])
+self.put(ss, es, self.out_meta, 1000.0)
+```
+
+### C
+
+```c
+int out_bin = c_reg_out(di, SRD_OUTPUT_BINARY, "demo");
+int out_meta = c_reg_meta(di, SRD_OUTPUT_META, "demo",
+                          "float", "Frequency", "Frequency in Hz");
+
+const unsigned char data[] = {0x2A};
+c_put_bin(di, ss, es, out_bin, 0, sizeof(data), data);
+c_put_meta_dbl(di, ss, es, out_meta, 1000.0);
+```
+
+注册部分放在 start，输出部分放在 decode。二进制类别声明和注册 ID 缺一不可。
+
+| 输出 | 内容 |
+| --- | --- |
+| ANN | 人可读的显示文本 |
+| PYTHON / PROTO | 类型化协议事件 |
+| BINARY | 原始字节 0x2A |
+| META | 数值 1000.0 |
+
+## 常见错误
+
+把采样时间（秒）传给 put、将行编号当类别编号、反复注册输出、把格式化文字用作堆叠数据，都会造成显示或接口问题。完整参数说明见 [Python API](/docs/decoders/python-api) 和 [C API](/docs/decoders/c-api)。

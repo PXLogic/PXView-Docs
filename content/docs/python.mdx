@@ -1,0 +1,134 @@
+---
+title: Python 自动化
+description: 使用 Python SDK 连接 PXView、采集信号、读取样本、解码和导出数据。
+---
+
+Python SDK（pxview-automation）适合自动化测试、批量采集、协议验证及重复测量。它通过 MCP 与 PXView 通信，不需要额外的运行时第三方库。
+
+## 安装
+
+需要 Python 3.8 或更高版本。在终端进入 PXView 源码中的 pxview-automation 目录，安装 SDK：
+
+```powershell
+python --version
+python -m pip install -e .
+```
+
+## 启动 PXView
+
+启动图形界面并确认 MCP 服务可用，或者在安装目录运行后台模式：
+
+```powershell
+.\PXView.exe --headless
+```
+
+默认 MCP 地址为 `http://127.0.0.1:10110/mcp`。
+
+## 查询设备
+
+```python
+from pxview_automation import McpClient
+
+with McpClient() as client:
+    client.connect()
+    for device in client.get_devices(include_simulation_devices=True):
+        print(device)
+```
+
+设备列表包含设备 ID 和设备类型。后续操作使用实际返回的 ID，不需要写死设备编号。
+
+## 第一次 Demo 采集
+
+以下示例使用低层 SDK 接口，选择演示设备并建立会话。采样参数需符合设备支持范围。
+
+```python
+from pxview_automation import McpClient
+
+with McpClient() as client:
+    client.connect()
+    devices = client.get_devices(include_simulation_devices=True)
+    demo = next(d for d in devices if d.get("is_demo"))
+    client.create_session(device_id=demo["id"])
+    client.switch_work_mode(0)
+    print(client.get_channels())
+
+    client.start_capture(
+        digitalChannels=[0, 1],
+        digitalSampleRate=1_000_000,
+        channelMode="Buffer",
+        captureMode="single",
+        durationSeconds=1.0,
+    )
+    client.wait_capture(timeout_seconds=30)
+    print(client.get_capture_status())
+
+    data = client.get_samples(0, "logic", 0, 1000)
+    print(data)
+```
+
+Logic 模式编号为 0。数字采样率以 Hz 为单位。逻辑样本采用每字节八个采样点的位打包格式，低位在前，可使用 unpack_logic_samples 展开。精确的返回范围可通过 get_samples_meta 查询。
+
+## 协议解码
+
+在逻辑采集前查询可用解码器和实际通道要求，选择与信号匹配的 decoder ID。
+
+```python
+for decoder in client.list_analyzers():
+    print(decoder)
+
+# 示例：设备提供 i2c_c 解码器时
+print(client.get_analyzer_options("i2c_c"))
+analyzer = client.add_analyzer(
+    "i2c_c",
+    settings={"channelMap": {"scl": 0, "sda": 1}},
+)
+print(analyzer)
+```
+
+在同一连接和会话内开始采集、等待采集及解码完成后，使用返回的 `analyzerId` 调用 `get_analyzer_results()`，读取返回对象的 `annotations` 字段。解码器 ID、通道名称和通道索引以查询结果为准。
+
+## 导出数据
+
+采集完成后，指定导出格式、目录及通道：
+
+```python
+client.export_raw_data(
+    format="csv",
+    directory="./output",
+    digital_channels=[0, 1],
+)
+```
+
+支持 csv、binary、vcd、hex 和 bits 格式。CSV 等非 binary 格式需要明确指定导出通道。路径由运行 PXView 服务的计算机解析。
+
+## 查询工具与参数
+
+SDK 可以从服务器取得实时工具定义：
+
+```python
+with McpClient() as client:
+    client.connect()
+    schema = client.dump_schema("mcp-schema.json")
+    print(schema["toolCount"])
+    for name in schema["tools"]:
+        print(name)
+```
+
+PXView 提供 45 个 MCP 工具，完整参数见 [MCP API Explorer](/docs/reference/mcp-schema)。Python 方法与 MCP 工具并非严格一一对应，部分 Python 便捷方法会调用合并后的工具。
+
+## 高层与低层接口
+
+| 接口 | 用途 |
+|---|---|
+| McpClient | 精确调用 MCP 工具与参数 |
+| PXView | 设备查询、解码、导出等高层封装 |
+| PXViewProcess | 启动和管理后台 PXView 进程 |
+
+定时采集可使用高层 `capture()` 的 `duration_s` 参数，也可以使用 McpClient 的显式参数。已建立会话并配置解码器或触发器时，启动采集应省略 `device_id`。
+
+## 进一步学习
+
+- [Python API 参考](/docs/reference/python-api)
+- [Python 自动化示例](/docs/reference/examples)
+- [MCP 接入与工具列表](/docs/mcp)
+- [CLI 命令行](/docs/cli)
