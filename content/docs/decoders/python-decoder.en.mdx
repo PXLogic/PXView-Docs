@@ -23,6 +23,50 @@ If you want the decoder to live in the project sources, the directory is `libsig
 
 `sigrokdecode` is the Python module provided by the decoding engine, not an ordinary pip package. Running `pd.py` directly does not start protocol decoding, because the sample input, wait conditions, and output callbacks are all supplied by the engine.
 
+### Where to place custom Python decoders
+
+Use the per-user `userdecoders` directory, rather than the installed system decoder directory. PXView creates it when initializing the decoding engine.
+
+| Platform | Typical user decoder directory |
+| --- | --- |
+| Windows | `%APPDATA%\PXlogicV20\PXView\userdecoders` |
+| Linux | `~/.local/share/PXlogicV20/PXView/userdecoders` |
+| macOS | `~/Library/Application Support/PXlogicV20/PXView/userdecoders` |
+
+On Linux, an absolute `XDG_DATA_HOME` overrides the default `~/.local/share` prefix. The actual directory is determined by Qt's [QStandardPaths::AppDataLocation](https://doc.qt.io/qt-6/qstandardpaths.html), with `/userdecoders` appended. In the protocol decoder panel, choose **User Decoders → Open User Decoders Directory** to open the exact directory on your machine.
+
+On Windows, press Win+R, paste the following path and press Enter:
+
+```text
+%APPDATA%\PXlogicV20\PXView\userdecoders
+```
+
+Place the entire decoder folder directly under that directory:
+
+```text
+userdecoders/
+  pulse_demo/
+    __init__.py
+    pd.py
+```
+
+Do not place a loose pd.py, an unopened ZIP archive, or an extra wrapping directory there. The scanner looks for pd.py in each immediate subdirectory; avoid hidden names, names starting with an underscore, and the reserved common directory. Use a unique decoder ID and keep any required Python files together in the module folder. Only install decoder code you trust; Python runs inside the PXView process.
+
+### Manual installation and updates
+
+1. Open the user decoder directory using the menu, then copy the entire module folder into it.
+2. Stop capture and remove any active instances of the decoder before changing its files.
+3. In the same menu choose **Rescan and Reload All Decoders**, then select the User filter in the decoder list.
+4. Add the new or updated decoder. If needed, restart PXView.
+
+The **Import User Decoder...** command copies the selected folder into the same user directory and rescans automatically. It can overwrite files in an existing folder of the same name, so back up your own modifications first. Edit the installed copy (or copy your development version over again) when updating. Distinct decoder IDs are recommended even though the engine has conflict resolution.
+
+GUI, Daemon, and Agent's headless process use the same application and organization names, so under the same OS account and environment they use the same user decoder directory. Restart the service to pick up changes when there is no GUI rescan menu.
+
+The **Open System Python Decoders Directory** menu item opens the bundled decoder directory; it is different from the personal directory. Use the source tree `libsigrokdecode/decoders/` only when contributing built-in decoders. No CMake build is necessary for a custom Python module.
+
+Source: PXView/pv/config/appconfig.cpp (GetUserDecodersDir, GetDecodeScriptDir), PXView/pv/core/appcontrol.cpp, PXView/pv/dock/protocoldock.cpp, PXView/main.cpp, PXView/pv/core/headless_run.cpp, libsigrokdecode/decoder.c.
+
 ## 2. Define the protocol behavior
 
 This example has a single DATA input. A rising edge starts a pulse and a falling edge ends it, and the decoder emits the number of samples the high level lasts.
@@ -134,7 +178,7 @@ Putting the sections above together gives the complete module. Download [pulse_d
 5. Bind Data to the logic channel carrying the captured signal.
 6. Capture or open a waveform containing pulses and inspect the Width annotations.
 
-After editing the code you can use the rescan feature; if the already loaded module still runs the old code, restart PXView. The user directory can be opened from the menu, so you do not have to guess system paths.
+For manual installation, the exact user directory and update procedure are described in section 1 above.
 
 ## 9. Common API: conditional waits
 

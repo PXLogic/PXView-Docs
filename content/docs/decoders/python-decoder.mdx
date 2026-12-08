@@ -23,6 +23,50 @@ pulse_demo/
 
 sigrokdecode 是解码引擎提供的 Python 模块，不是普通 pip 包。直接运行 pd.py 并不能启动协议解码，因为采样输入、等待条件、输出回调由引擎提供。
 
+### 自定义 Python 解码器应该放在哪里？
+
+推荐放入当前用户的 `userdecoders` 目录，而不是修改安装包自带的系统解码器目录。PXView 初始化解码引擎时会自动创建此目录。
+
+| 系统 | 用户解码器的常规目录 |
+| --- | --- |
+| Windows | `%APPDATA%\PXlogicV20\PXView\userdecoders` |
+| Linux | `~/.local/share/PXlogicV20/PXView/userdecoders` |
+| macOS | `~/Library/Application Support/PXlogicV20/PXView/userdecoders` |
+
+Linux 若设置了绝对路径的 `XDG_DATA_HOME`，则替换默认的 `~/.local/share` 前缀。实际路径由 Qt 的 [QStandardPaths::AppDataLocation](https://doc.qt.io/qt-6/qstandardpaths.html) 再拼接 `/userdecoders` 得到。在协议解码面板中选择 **用户解码器管理 → 打开用户解码器目录（Open User Decoders Directory）**，即可打开本机准确路径。
+
+Windows 可以按 Win+R，粘贴以下路径并回车：
+
+```text
+%APPDATA%\PXlogicV20\PXView\userdecoders
+```
+
+将完整解码器文件夹直接放在该目录下：
+
+```text
+userdecoders/
+  pulse_demo/
+    __init__.py
+    pd.py
+```
+
+不要只放一个 pd.py、未解压的 ZIP 或多套一层目录。加载器扫描直属子目录中的 pd.py；不要使用隐藏目录、下划线开头的目录名或保留目录 common。建议使用唯一的解码器 ID，所需的其他 Python 文件放在模块目录内。Python 解码器在 PXView 进程内执行，只安装信任的代码。
+
+### 手动安装和更新
+
+1. 通过菜单打开用户解码器目录，将整个解码器模块文件夹复制进去。
+2. 修改代码前先停止采集，并移除正在使用的该解码器实例。
+3. 在同一菜单选择 **重新扫描并加载所有解码器（Rescan and Reload All Decoders）**，在解码器列表中选择 User 分类。
+4. 添加新解码器或更新后的解码器；必要时重启 PXView。
+
+**导入用户解码器（Import User Decoder...）** 会自动将选中的文件夹复制到同一用户目录并重新扫描。同名文件夹中的文件可能被覆盖，因此应先备份自己的修改。更新时编辑已安装的副本，或者重新复制开发目录。虽然引擎提供同名冲突处理，仍建议使用不同的 ID。
+
+GUI、Daemon 和 Agent 启动的无界面进程使用相同的应用名与组织名，因此在相同操作系统账户及环境下使用同一用户解码器目录。没有 GUI 重扫菜单时，重启对应服务即可加载更新。
+
+菜单中的 **打开系统 Python 解码器目录（Open System Python Decoders Directory）** 指向随程序分发的解码器，与个人目录不同。只有向项目贡献内置解码器时才需修改源码树 `libsigrokdecode/decoders/`；自定义 Python 模块不需要 CMake 编译。
+
+源码依据：PXView/pv/config/appconfig.cpp（GetUserDecodersDir、GetDecodeScriptDir）、PXView/pv/core/appcontrol.cpp、PXView/pv/dock/protocoldock.cpp、PXView/main.cpp、PXView/pv/core/headless_run.cpp、libsigrokdecode/decoder.c。
+
 ## 2. 定义协议行为
 
 本例只有一个 DATA 输入。上升沿开始脉冲，下降沿结束脉冲，输出高电平持续的采样点数。
@@ -134,7 +178,7 @@ self.wait 等待输入条件并返回匹配时的各通道电平；self.samplenu
 5. 将 Data 绑定到采集信号所在的逻辑通道。
 6. 采集或打开包含脉冲的波形，查看 Width 注释。
 
-修改代码后可使用重新扫描功能；如果已经加载的模块仍使用旧代码，重新启动 PXView。用户目录可通过菜单打开，不需要猜测系统路径。
+手动安装的用户目录及更新流程见本章第 1 节。
 
 ## 9. 常用 API：条件等待
 
