@@ -3,8 +3,6 @@ title: libsigrok 上游兼容性与 Fork 扩展
 description: 比较上游驱动、公共 API、ABI、SPLIT 与 CROSS 数据布局及 PXView 扩展。
 ---
 
-import { CaptureArchitecture } from '@/components/architecture-diagrams';
-
 ## 对比基线
 
 PXView 使用 [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok) 的 pxview-fork 分支。本页比较上游镜像 master 的 `0bc24877` 与 PXView 固定子模块 `e217b9b2`（90 个独有提交，42 个变更文件）。这是源码层面的兼容性分析，不是所有硬件的实测认证。
@@ -67,7 +65,17 @@ DSLogic 的硬件传输布局不代表驱动输出布局；以上按当前发送
 
 ## 从驱动到统一快照
 
-<CaptureArchitecture locale="zh-CN" />
+```text
+driver → sr_session_send → LogicSnapshot::append_payload
+                              ↓ async queue (format, block_bytes, unitsize)
+                ┌─────────────┴─────────────┐
+                SPLIT                       CROSS
+                append_payload_impl         append_cross_payload
+                按实际通道位提取/转置         通道块搬移
+                └─────────────┬─────────────┘
+                      每通道独立位图 / chunk tree
+                         波形、测量、解码
+```
 
 src/session.c 将非 CROSS 标记归一化为 SPLIT，并把非法 CROSS 块宽回退为 8。新代码必须零初始化 payload 并明确设置 format，不应依赖未初始化字段恰好不等于 CROSS。
 

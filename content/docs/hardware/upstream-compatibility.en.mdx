@@ -3,8 +3,6 @@ title: libsigrok Upstream Compatibility and Fork Extensions
 description: Compare upstream drivers, public APIs, ABI, SPLIT and CROSS layouts, and PXView extensions.
 ---
 
-import { CaptureArchitecture } from '@/components/architecture-diagrams';
-
 ## Comparison baseline
 
 PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). This page compares upstream mirror master `0bc24877` with the pinned PXView submodule `e217b9b2` (90 unique commits, 42 changed files). This is a source-level comparison, not certification of every hardware device.
@@ -67,7 +65,17 @@ The hardware wire layout does not determine the DSLogic driver's output layout. 
 
 ## From drivers to a common snapshot
 
-<CaptureArchitecture locale="en" />
+```text
+driver → sr_session_send → LogicSnapshot::append_payload
+                              ↓ async queue (format, block_bytes, unitsize)
+                ┌─────────────┴─────────────┐
+                SPLIT                       CROSS
+                append_payload_impl         append_cross_payload
+                extract / transpose bits    copy channel blocks
+                └─────────────┬─────────────┘
+                        per-channel bitmap / chunk tree
+                         waveform, measurement, decoding
+```
 
 src/session.c normalizes non-CROSS markers to SPLIT and falls back to 8 for invalid CROSS widths. New code must zero-initialize payloads and explicitly set format; do not rely on uninitialized fields happening not to equal CROSS.
 
