@@ -1,0 +1,247 @@
+---
+title: "C Decoder Quick Start"
+description: "Define a protocol, write it step by step, compile the DLL, load it, and verify your first C decoder from scratch"
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+Starting from a timing diagram, this tutorial builds a complete native C decoder, `pulse_demo_c`. It needs no Python decoder as a reference, no changes to the libsigrokdecode engine, and no hardware to prepare the tests. By the end you should understand why every piece of code exists and know how to add your own protocol to PXView.
+
+## 1. Prepare the development environment
+
+Use the full PXView source repository (not just an installer or a `pxview-docs` directory) and read the root AGENTS.md. You need the CMake, Ninja, C compiler, GLib, and Python dependencies the repository requires. The build steps below use the repository's existing Windows Bash toolchain as an example; on other platforms follow the repository's build notes.
+
+From the repository root, the file you are going to create is `libsigrokdecode/c_decoders/pulse_demo_c.c`. All code in this tutorial can be downloaded directly: [complete C source](/pulse_demo_c.c) and the [test data generator script](/pulse_demo_test.py).
+
+## 2. Define a small protocol first
+
+Here a single DATA signal is used to measure high pulse width. The rules:
+
+- Low level is idle; a rising edge starts a pulse and a falling edge ends it.
+- Emit one annotation covering the rising edge to the falling edge, with the number of samples the high level lasts as its text.
+- A partial pulse that is already high when the capture starts is not counted, and a pulse with no falling edge at the end is not counted either.
+- No upper protocol output, options, or optional channels are needed.
+
+```text
+DATA  ________|‾‾‾‾‾|________|‾‾‾‾‾‾‾|_____|‾‾...
+sample       100   125      160     200   240
+annotation   [25 samples]   [40 samples]   (none)
+```
+
+At a 1 MHz sample rate, each sample is 1 µs apart. The difference from the rising edge at 100 to the falling edge at 125 is 25, not 26. Here the sample count is emitted deliberately; a real protocol can convert to time using the sample rate and judge tolerance against its specification.
+
+<Mermaid chart={"flowchart TD\n A[Wait for rising edge] --> B[Record start sample]\n B --> C[Wait for falling edge]\n C --> D[Record end sample]\n D --> E[Emit width annotation]\n E --> A\n A -->|Wait fails| F[Return]\n C -->|Wait fails| F"} />
+
+## 3. Create the source and define channels
+
+Start with the headers, channels, and annotation numbering. The C code in the following steps goes into the same file in order; these are not separate programs.
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <inttypes.h>
+
+enum { CH_DATA = 0 };
+enum { ANN_WIDTH = 0, NUM_ANN };
+
+static struct srd_channel channels[] = {
+    {"data", "Data", "Pulse input", 0, SRD_CHANNEL_SDATA, NULL},
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+```
+
+The fields of `srd_channel` are ID, display name, description, order, channel type, and internationalization ID. `CH_DATA` is the decoder's internal channel index, not the logic analyzer's hardware port number; the user maps Data to the actual acquisition channel in the UI. Declaring `logic` in `inputs` means this decoder consumes raw logic samples directly.
+
+## 4. Define the annotations and annotation rows
+
+```c
+static const char *labels[][3] = {
+    {"", "width", "High pulse width"},
+};
+static const int width_classes[] = {ANN_WIDTH};
+static const struct srd_c_ann_row rows[] = {
+    {"width", "Width", width_classes, 1},
+};
+```
+
+`ANN_WIDTH` is annotation class number 0. Each entry in `labels` is a type marker, an ID, and a display description; an empty string in the first position means the engine chooses the default annotation type. `rows` places annotation classes into display rows on the waveform, and the trailing 1 means that row contains one class.
+
+## 5. Create instance state and lifecycle
+
+```c
+typedef struct {
+    int out_ann;
+} pulse_demo_state;
+
+static void pulse_demo_reset(struct srd_decoder_inst *di)
+{
+    pulse_demo_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s)
+            return;
+        c_decoder_set_private(di, s);
+    }
+    s->out_ann = -1;
+}
+
+static void pulse_demo_start(struct srd_decoder_inst *di)
+{
+    pulse_demo_state *s = c_decoder_get_private(di);
+    if (s)
+        s->out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "pulse_demo");
+}
+```
+
+State cannot live in global mutable variables, because the user may add several decoders of the same kind at once. `reset` allocates the state on first use and reuses and resets it afterwards; `start` registers the annotation output and stores the returned ID. The output ID and `ANN_WIDTH` are not the same concept.
+
+## 6. Write the core decode function
+
+```c
+static void pulse_demo_decode(struct srd_decoder_inst *di)
+{
+    pulse_demo_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0)
+        return;
+
+    while (1) {
+        if (c_wait(di, CW_R(CH_DATA), CW_END) != SRD_OK)
+            return;
+        uint64_t ss = di_samplenum(di);
+
+        if (c_wait(di, CW_F(CH_DATA), CW_END) != SRD_OK)
+            return;
+        uint64_t es = di_samplenum(di);
+
+        if (es <= ss)
+            continue;
+
+        char text[64];
+        snprintf(text, sizeof(text), "%" PRIu64 " samples", es - ss);
+        c_put(di, ss, es, s->out_ann, ANN_WIDTH, text);
+    }
+}
+```
+
+Line by line:
+
+1. Fetch the current instance state; return if initialization failed.
+2. `c_wait` uses `CW_R` to wait for a DATA rising edge, and `CW_END` terminates the condition list.
+3. After a successful wait, save the start sample number with `di_samplenum`.
+4. `CW_F` waits for the falling edge; if the capture ends or a termination request makes the wait fail, return immediately without emitting a partial pulse.
+5. Compute the difference, format the text, and emit the sample range, output ID, annotation class, and text through `c_put`.
+6. Loop back and wait for the next rising edge.
+
+Do not use sleep to emulate a sample wait; do not treat `di_samplenum` as milliseconds; and do not keep accessing the current sample after `c_wait` fails.
+
+## 7. Release state, register metadata, and the DLL entry
+
+```c
+static void pulse_demo_destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+
+C_DECODER_DEFINE(pulse_demo,
+    .id = "pulse_demo_c",
+    .name = "Pulse demo(C)",
+    .longname = "High pulse width demo (C)",
+    .desc = "Measure high pulse width in samples.",
+    .license = "gplv2+",
+    .channels = channels,
+    .num_channels = 1,
+    .inputs = inputs,
+    .num_inputs = 1,
+    .tags = tags,
+    .num_tags = 1,
+    .ann_labels = labels,
+    .num_annotations = NUM_ANN,
+    .annotation_rows = rows,
+    .num_annotation_rows = 1,
+    .state_size = sizeof(pulse_demo_state),
+    .reset = pulse_demo_reset,
+    .start = pulse_demo_start,
+    .decode = pulse_demo_decode,
+    .destroy = pulse_demo_destroy
+)
+```
+
+`destroy` releases the instance state. The `C_DECODER_DEFINE` macro generates the `srd_c_decoder` description object along with the `srd_c_decoder_entry` and `srd_c_decoder_api_version` export entries. The version must match API 4 supported by the engine. Unused options, optional channels, protocol outputs, and callbacks are zeroed by the static struct initializer.
+
+The source is now complete. You can also download [pulse_demo_c.c](/pulse_demo_c.c) and compare it with what you wrote step by step.
+
+## 8. Add the build target and compile
+
+Add `pulse_demo_c` to the existing `set(C_DECODERS ...)` list in the repository's `CMake/decoders.cmake` without replacing the list. CMake creates the `decoder_pulse_demo_c` MODULE target and compiles `c_decoder_api.c` into it.
+
+After changing the CMake list, run from the repository root:
+
+```bash
+cd build
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=RELEASE -DCMAKE_INSTALL_PREFIX=../install.dir
+cd ..
+bash build_locked.sh --no-install decoder_pulse_demo_c
+```
+
+That command only builds the target without installing. On Windows the artifact lands under `decoders/c_decoders` in the configured EXECUTABLE_OUTPUT_PATH (currently `build.dir/decoders/c_decoders` in this repository); on Linux/macOS modules use the `.so` extension. Check the actual file name; do not copy the `.c` source file into the plugin directory.
+
+## 9. Load it and verify through the GUI
+
+With an installed build, complete the installation as the repository rules require (the build script includes install by default), or, after closing the application, drop the compiled module into the system C decoder directory the current version actually uses. The user decoder menu in the protocol decoder panel has an "Open system C decoder directory" entry that locates it. Restart PXView or rescan for new modules and search for "Pulse demo(C)".
+
+Add the decoder, bind Data to the logic channel carrying the pulse signal, then inspect the Width annotation row on the waveform. Do not import the C DLL as if it were a Python decoder directory; to replace an already loaded DLL, quit the application first.
+
+## 10. Verify without hardware
+
+Save [pulse_demo_test.py](/pulse_demo_test.py) in a separate teaching directory and run `python pulse_demo_test.py`. It generates `case/config.json`, `input.bin`, and an independently computed `expected.json`:
+
+| Input pulse | Expected result |
+| --- | --- |
+| 100 to 125 | 25 samples |
+| 160 to 200 | 40 samples |
+| 240 to end of capture | No complete width annotation |
+
+If `decoder_test` has not been built yet, enable BUILD_DECODER_TEST when configuring the repository and build it with the lock script:
+
+```bash
+cd build
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=RELEASE -DCMAKE_INSTALL_PREFIX=../install.dir -DBUILD_DECODER_TEST=ON
+cd ..
+bash build_locked.sh --no-install decoder_test
+```
+
+From the repository root (replace the case path with the actual location):
+
+```bash
+C_DECODERS_PATH="$PWD/build.dir/decoders/c_decoders" \
+  ./build.dir/decoder_test.exe -d pulse_demo_c -t /path/to/case
+```
+
+The test program compares the actual output with `expected.json`. Add `--generate-only -f actual.json` to inspect the actual JSON; do not treat the actual output as the correct expectation. If paths or dynamic library dependencies differ, see [Building and Loading](/en/docs/decoders/build).
+
+## 11. Next step: write a real protocol
+
+On this foundation, add clock, data, and chip-select channels, read the data on edges with `c_pin`, and use a state machine to assemble bytes, detect frame boundaries, and verify checksums; register a PROTO output if an upper protocol layer is needed. Continue with [Developing from a Protocol Specification](/en/docs/decoders/from-spec), [C API v4](/en/docs/decoders/c-api), [Protocol Stacking](/en/docs/decoders/stacking), and [Testing and Verification](/en/docs/decoders/testing).
+
+## 12. Compiling and testing in isolation
+
+In a Windows UCRT64 environment you can compile the C file together with `c_decoder_api.c` into a standalone DLL and verify it with `decoder_test.exe`. Example result: 256 samples, 2 annotations, PASS.
+
+To reproduce this isolated compile, run the following Bash commands from the repository root (requires GCC, pkg-config, GLib, and an already built `decoder_test.exe`):
+
+```bash
+DEMO=$(mktemp -d)
+cp pxview-docs/public/pulse_demo_test.py "$DEMO/"
+python "$DEMO/pulse_demo_test.py"
+gcc -std=c11 -shared -DSRD_C_DECODER_DLL \
+  -Ilibsigrokdecode -Icommon \
+  pxview-docs/public/pulse_demo_c.c libsigrokdecode/c_decoder_api.c \
+  -o "$DEMO/libpulse_demo_c.dll" $(pkg-config --cflags --libs glib-2.0)
+C_DECODERS_PATH="$DEMO" ./build.dir/decoder_test.exe \
+  -d pulse_demo_c -t "$DEMO/case"
+```
+
+Isolated compilation is good for quickly testing a single decoder. To bring it into the project officially, use the CMake flow from section 8.

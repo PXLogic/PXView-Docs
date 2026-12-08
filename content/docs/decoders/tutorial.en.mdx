@@ -1,0 +1,28 @@
+---
+title: Interactive Decoder Tutorial
+description: Step through edge waiting, sampling, and bit assembly.
+---
+
+import { PulseLesson, ByteLesson } from '@/components/decoder-learning';
+
+## Lesson 1: Recognize a pulse
+
+The decoder first waits for a rising edge and remembers the sample number, then waits for a falling edge and subtracts the two to get the width. Click "Next step" and watch how the code, the cursor, and the annotation change.
+
+<PulseLesson />
+
+Try changing the width and the sample rate. Think about this: if the sample rate increases tenfold but the sample count stays the same, how does the actual pulse duration change?
+
+## Lesson 2: Assemble eight logic levels into a byte
+
+In synchronous serial communication, data bits are read on an agreed clock edge. Each click on "Sample next bit" below reads one bit of data and updates the accumulated value. Click the digits to change the input.
+
+<ByteLesson />
+
+The default bit order is MSB first, and the input 00101010 gives 0x2A. Switch the bit order to LSB first and the same waveform yields 0x54.
+
+These two exercises simulate the decoding algorithm in the browser. To run a complete decoder, go to [Python Development](/en/docs/decoders/python-decoder) or [C Development](/en/docs/decoders/c-decoder).
+
+## Lesson 3: Real communication protocols
+
+Continue with the interactive exercises on [UART bit-center sampling](/en/docs/decoders/uart-lab), [the four SPI modes](/en/docs/decoders/spi-lab), and [I²C addresses and acknowledgements](/en/docs/decoders/i2c-lab), then read the full Python/C sources.

@@ -1,0 +1,26 @@
+---
+title: High-Speed Transfer and RAW_IO
+description: The Windows customized libusb default policy, short register accesses, and how real drivers differ.
+---
+
+import { RawIoLesson, QueueLesson } from '@/components/hardware-learning';
+
+<RawIoLesson />
+
+The `event-abstraction-v4` branch of PXLogic/libusb sets `raw_io_default = 1` inside `libusb_open`; `winusbx_configure_endpoints` applies that policy on claim. fx2lafw's multi-transfer acquisition pipeline depends directly on it being enabled by default.
+
+PXLogic's 16-byte register reads cannot satisfy the 512- or 1024-byte packet-length constraint, and switching TRUE→FALSE after claim has compatibility problems. So both scan and the normal open call `libusb_set_raw_io_default(handle, 0)` before claiming. USB 3.0 link fault tolerance is another reason it prefers the default WinUSB scheduling policy. Acquisition uses four asynchronous transfers on 0x82.
+
+`ch32_usb_open` in CH32H417 likewise disables RAW_IO before claim, because EP1's short command handshake needs unaligned transfers.
+
+| Path | RAW_IO |
+| --- | --- |
+| fx2lafw | Enabled by default |
+| PXLogic | Disabled before claim |
+| CH32H417 | Disabled before claim |
+
+<QueueLesson />
+
+Submitting several requests asynchronously is not the same as enabling RAW_IO. With RAW_IO disabled, an application can still submit multiple libusb transfers and let the default WinUSB policy schedule them.
+
+Practice: in the exercise on this page, compare a 16-byte read with a 64 KiB read, then inspect the configuration order before claim in a real driver. For the complete platform picture, see [Device Compatibility and USB Communication](/en/docs/hardware/connection).

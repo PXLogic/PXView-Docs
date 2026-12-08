@@ -1,0 +1,288 @@
+---
+title: I²C Decoding in Practice
+description: Recognize start and stop conditions, 7-bit addresses, data, and acknowledgements.
+---
+
+import { I2cLesson } from '@/components/protocol-learning';
+
+import { Mermaid } from '@/components/mermaid';
+
+I²C uses the two signal lines SCL and SDA, typically forming a bus with open-drain drivers and pull-up resistors. The decoder analyzes the logic levels actually captured; it does not control the bus.
+
+[Download the complete I²C teaching module](/i2c_lesson.zip) · [Download the test waveform generator script](/protocol_lesson_test.py)
+
+## 1. Distinguishing three events
+
+| Event | Condition |
+| --- | --- |
+| START / repeated START | SDA falls while SCL is high |
+| STOP | SDA rises while SCL is high |
+| Data bit | SDA is read on the SCL rising edge |
+
+Ordinary data changes while SCL is low and stays stable during the high phase. A data change during the high phase has a special meaning.
+
+<Mermaid chart={"flowchart TD\n A[Wait for START] --> B[Collect eight address bits and direction]\n B --> C[Collect the ninth ACK bit]\n C --> D[Collect eight data bits]\n D --> E[Collect ACK or NACK]\n E --> D\n C -->|STOP| A\n E -->|STOP| A\n D -->|Repeated START| B"} />
+
+<I2cLesson />
+
+## 2. Watching for events simultaneously
+
+```python
+scl, sda = self.wait([
+    {0: 'h', 1: 'f'},
+    {0: 'h', 1: 'r'},
+    {0: 'r'},
+])
+```
+
+Condition group 0 is START, 1 is STOP, and 2 is the clock rising edge. Use the `matched` bit mask to select the event, handling the start and stop conditions first.
+
+## 3. Building a frame from START
+
+```python
+if self.matched & 1:
+    self.put(t,t,self.out,[0,
+        ['Repeated START' if self.active else 'START']])
+    self.active = self.first = True
+    self.count = self.value = 0
+```
+
+A repeated START does not need a preceding STOP, but it re-enters the address phase. STOP ends the current frame and clears the local state.
+
+## 4. Collecting eight bits and parsing the address
+
+I²C transmits MSB first. The upper seven bits of the first byte are the address and the lowest bit is the direction: 0 for write, 1 for read.
+
+```python
+self.value = (self.value << 1) | sda
+self.count += 1
+if self.count == 8 and self.first:
+    address = self.value >> 1
+    direction = 'R' if self.value & 1 else 'W'
+```
+
+For example, the byte 0xA0 on the wire corresponds to the 7-bit address 0x50 and the write direction. Do not confuse the 8-bit address byte with the 7-bit device address.
+
+## 5. The ninth bit is ACK
+
+After the eighth bit, wait for one extra SCL rising edge. SDA low means ACK and SDA high means NACK. This bit is not part of the data byte assembly.
+
+```python
+self.put(t,t,self.out,[3,['NACK' if sda else 'ACK']])
+self.count = self.value = 0
+```
+
+Then keep waiting for the next byte, a repeated START, or a STOP.
+
+## 6. Testing a complete transaction
+
+The test script builds START → 0xA0 → ACK → 0x2A → NACK → STOP. The teaching module emits six annotations:
+
+| Order | Text |
+| --- | --- |
+| 1 | START |
+| 2 | 0x50 W |
+| 3 | ACK |
+| 4 | 0x2A |
+| 5 | NACK |
+| 6 | STOP |
+
+Run the `i2c_lesson` case in [Protocol Test Cases](/en/docs/decoders/protocol-tests); the result is PASS.
+
+## 7. Extending it to real I²C
+
+The teaching module focuses on regular 7-bit address transactions. A complete implementation also has to consider 10-bit addresses, reserved addresses, abnormal frames, bus errors, and a stable contract for upper-layer events. When the clock is stretched, follow the actual SCL edges instead of assuming a fixed clock period.
+
+The repository's `libsigrokdecode/decoders/i2c/pd.py` and `c_decoders/i2c_c.c` contain complete implementations; upper-layer decoders such as LM75 and EEPROM can reuse the I²C events.
+
+## Complete source
+
+<details>
+<summary>Expand pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'i2c_lesson'
+    name = 'I2C lesson'
+    longname = 'I2C lesson'
+    desc = 'Educational I2C lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'scl', 'name': 'SCL', 'desc': 'SCL'}, {'id': 'sda', 'name': 'SDA', 'desc': 'SDA'})
+    options = ()
+    annotations = (('start', 'Start'), ('address', 'Address'), ('data', 'Data'), ('ack', 'ACK/NACK'), ('stop', 'Stop'))
+    annotation_rows = (('start', 'Start', (0,)), ('address', 'Address', (1,)), ('data', 'Data', (2,)), ('ack', 'ACK/NACK', (3,)), ('stop', 'Stop', (4,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.active = False
+        self.first = True
+        self.count = 0
+        self.value = 0
+        self.ss = 0
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        while True:
+            scl, sda = self.wait([{0:'h',1:'f'}, {0:'h',1:'r'}, {0:'r'}])
+            t = self.samplenum
+            if self.matched & 1:
+                self.put(t,t,self.out,[0,['Repeated START' if self.active else 'START']])
+                self.active = self.first = True
+                self.count = self.value = 0
+            elif self.matched & 2:
+                if self.active:
+                    self.put(t,t,self.out,[4,['STOP']])
+                self.active = False
+                self.count = self.value = 0
+            elif self.active and self.matched & 4:
+                if self.count == 0:
+                    self.ss = t
+                if self.count < 8:
+                    self.value = (self.value << 1) | sda
+                    self.count += 1
+                    if self.count == 8:
+                        if self.first:
+                            text = f'0x{self.value >> 1:02X} '+('R' if self.value & 1 else 'W')
+                            self.put(self.ss,t,self.out,[1,[text]])
+                            self.first = False
+                        else:
+                            self.put(self.ss,t,self.out,[2,[f'0x{self.value:02X}']])
+                else:
+                    self.put(t,t,self.out,[3,['NACK' if sda else 'ACK']])
+                    self.count = self.value = 0
+```
+
+</details>
+
+## Native C implementation
+
+[Download the complete C source](/i2c_lesson_c.c). Use the same channels, protocol configuration, and annotation classes, and build it as described in the [C Decoder Quick Start](/en/docs/decoders/c-decoder), or with the standalone build command from [Protocol Test Cases](/en/docs/decoders/protocol-tests).
+
+<details>
+<summary>Expand the complete C source</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"scl", "SCL", "SCL", 0, SRD_CHANNEL_SCLK, NULL},
+    {"sda", "SDA", "SDA", 1, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "start", "Start"},
+    {"", "address", "Address"},
+    {"", "data", "Data"},
+    {"", "ack", "ACK/NACK"},
+    {"", "stop", "Stop"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const int row_2[] = {2};
+static const int row_3[] = {3};
+static const int row_4[] = {4};
+static const struct srd_c_ann_row rows[] = {
+    {"start", "Start", row_0, 1},
+    {"address", "Address", row_1, 1},
+    {"data", "Data", row_2, 1},
+    {"ack", "ACK/NACK", row_3, 1},
+    {"stop", "Stop", row_4, 1}
+};
+
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "i2c_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int active = 0, first = 1, count = 0;
+    unsigned value = 0;
+    uint64_t ss = 0;
+    while (1) {
+        if (c_wait(di, CW_H(0), CW_F(1), CW_OR, CW_H(0), CW_R(1),
+                   CW_OR, CW_R(0), CW_END) != SRD_OK) return;
+        uint64_t t = di_samplenum(di), matched = di_matched(di);
+        unsigned sda = c_pin(di, 1);
+        if (matched & 1) {
+            c_put(di, t, t, s->out, 0, active ? "Repeated START" : "START");
+            active = first = 1;
+            count = value = 0;
+        } else if (matched & 2) {
+            if (active) c_put(di, t, t, s->out, 4, "STOP");
+            active = 0;
+            count = value = 0;
+        } else if (active && (matched & 4)) {
+            if (!count) ss = t;
+            if (count < 8) {
+                value = (value << 1) | sda;
+                if (++count == 8) {
+                    char text[16];
+                    if (first) {
+                        snprintf(text, sizeof(text), "0x%02X %c", value >> 1, value & 1 ? 'R' : 'W');
+                        c_put(di, ss, t, s->out, 1, text);
+                        first = 0;
+                    } else {
+                        snprintf(text, sizeof(text), "0x%02X", value);
+                        c_put(di, ss, t, s->out, 2, text);
+                    }
+                }
+            } else {
+                c_put(di, t, t, s->out, 3, sda ? "NACK" : "ACK");
+                count = value = 0;
+            }
+        }
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "i2c_lesson_c", .name = "I2C lesson (C)", .longname = "I2C lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 2,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 5,
+    .annotation_rows = rows, .num_annotation_rows = 5,
+
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

@@ -1,0 +1,19 @@
+---
+title: Decoder Explorer
+description: Browse channels, options, annotations, and protocol metadata for publicly available C and Python decoders.
+full: true
+---
+
+import { DecoderExplorer } from '@/components/decoder-explorer';
+
+Search by protocol name, ID, channel, or option. Choose an implementation type and protocol category, then select a decoder on the left to inspect its details.
+
+<DecoderExplorer />
+
+## Data sources
+
+Data comes from public source code and a read-only metadata snapshot of the local PXView decoding engine. The explorer does not connect to hardware. Maintainers can run `python generate_decoder_catalog.py --runtime` in the documentation directory to update the JSON (requires a running local PXView MCP service). Without arguments, the script performs static extraction only. Unmatched entries retain static information; actual configurations are determined at runtime.
+
+- [Raw decoder JSON](/decoder-catalog.json)
+- [Protocol Decoder Development](/en/docs/decoders)
+- [MCP API Explorer](/en/docs/reference/mcp-schema)

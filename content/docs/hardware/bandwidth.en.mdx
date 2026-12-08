@@ -1,0 +1,20 @@
+---
+title: USB Bandwidth and Performance Tuning
+description: Estimate capture throughput, queue buffering, and host processing cost.
+---
+
+## Measure first, optimize second
+
+For a fixed channel layout, the uncompressed data rate is R = fs × unitsize. 16 channels at 100 MSa/s produce 200 MB/s. The nominal USB link rate includes encoding and protocol overhead, so it cannot be used directly as effective capture throughput.
+
+`ch32_usb.h` in CH32H417 defines eight 64 KiB transfer slots, for a total buffer of 512 KiB. At an effective throughput of 100 MB/s, that covers roughly 5.24 ms of data. This estimate helps you reason about buffer depth; it is not a measured latency.
+
+## Where to optimize
+
+Confirm the data is complete first, then measure throughput, CPU, and memory. Coalesce small packets, avoid unnecessary copies, reuse transfer buffers, and use an appropriate queue depth. For FPGA channel-block data, PXView's CROSS format lets you deliver the raw channel blocks directly instead of reordering every sample in the driver.
+
+## Measuring it yourself
+
+Use an input with a known period and step up the sample rate or channel count; for each step record the actual sample count, capture duration, and waveform period. If the device protocol provides packet sequence numbers or overflow flags, check those too. Do not judge capture integrity from the UI frame rate alone.
+
+Run the [bit layout and sampling verification script](/driver-labs/verify_samples.py) to confirm the conversion is correct before worrying about speed.

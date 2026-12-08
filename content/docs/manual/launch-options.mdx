@@ -1,0 +1,132 @@
+---
+title: 安装包与启动入口
+description: 认识 Windows Setup 安装的 PXView、Agent、CLI、Daemon 和本地自动化文档，选择适合自己的操作方式。
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+安装 PXView 后，在 Windows 开始菜单的 **PXView** 文件夹中可以找到多个快捷方式。它们不是七个不同的信号分析软件，而是同一套信号分析平台的不同入口。
+
+如果只是手动采集、观察波形和解码协议，打开 PXView 即可，无需配置 AI 或 Python。
+
+## 安装后有哪些快捷方式？
+
+| 快捷方式 | 启动目标 | 用途 |
+| --- | --- | --- |
+| PXView | `PXView.exe` | 图形界面，手动采集、测量和协议解码 |
+| PXView Agent | `PXView-Agent.exe` | 独立 AI 桌面客户端 |
+| PXView CLI | `cmd.exe /k` 启动 `pxview-cli.cmd` | 在终端操作运行中的 PXView 服务 |
+| PXView Daemon | `pxviewd.exe` | 无界面采集、解码与自动化服务 |
+| PXView Automation Docs | `share/pxview/python/docs/cli-reference.md` | 本地 CLI 命令参考 |
+| Website | `PXView.url` | 打开产品网站 |
+| Uninstall | `uninst.exe` | 卸载 PXView |
+
+桌面上还会创建 PXView 和 PXView Agent 的快捷方式。Agent 仅在安装包包含对应程序时提供。
+
+## PXView：传统图形界面
+
+双击 **PXView**。在主窗口选择设备、配置通道和采样参数、设置触发、观察波形、添加协议解码器并保存采集结果。
+
+这是日常手动硬件调试的主要入口。外部 AI、CLI 和 Python 也可以连接主程序中已启动的 MCP 服务，不必另外启动 Daemon。
+
+![PXView 主界面](/manual/ug25/p07-04.png)
+
+下一步：[第一次手动采集](/docs/manual/first-capture)。
+
+## PXView Agent：AI 桌面客户端
+
+双击 **PXView Agent** 打开独立的 AI 桌面窗口。它基于 Tauri 封装 Web 客户端，并尝试启动安装目录中的 PXView 后台子进程：
+
+```text
+PXView.exe --headless --port 10110 --ws-port 10430
+```
+
+在 Agent 中配置支持工具调用的模型服务地址、API Key 和模型 ID，即可进行自然语言对话。初次使用可以让 AI 列出可用设备，而不启动采集。MCP 连接成功与模型 API 可用是两件不同的事。
+
+关闭 Agent 主窗口时，程序会清理自己启动的后台子进程。若要长期保留自动化服务，建议单独使用 Daemon，而不是依赖 Agent 窗口的生命周期。
+
+下一步：[AI 智能分析](/docs/ai)、[MCP 接入](/docs/mcp)。
+
+## PXView CLI：命令行客户端
+
+从开始菜单打开 **PXView CLI**，会进入命令提示符并执行安装目录中的 CLI 启动脚本。Windows Setup 内置 Python 运行时和自动化客户端，无需另装系统 Python 或执行 pip install。
+
+先启动 PXView 主程序中的 MCP 服务，或打开 PXView Daemon。然后在 CLI 窗口执行：
+
+```batch
+pxview-cli --help
+pxview-cli list-devices
+pxview-cli --json list-devices
+```
+
+第一条查看帮助，后两条读取当前设备列表，最后一条以 JSON 输出，便于脚本处理。打开 CLI 快捷方式本身不会启动独立的采集服务。
+
+如果普通终端找不到 pxview-cli，请进入实际安装目录，运行其中的 pxview-cli.cmd；安装程序不会自动修改系统 PATH。
+
+下一步：[CLI 命令行入门](/docs/cli)、[CLI 完整命令参考](/docs/reference/cli-reference)、[Python 自动化](/docs/python)。
+
+## PXView Daemon：无界面服务
+
+从开始菜单打开 **PXView Daemon**，将启动控制台程序 pxviewd.exe。它与 PXView 图形界面共享核心采集、会话和解码能力，但不创建图形窗口。
+
+Daemon 适合持续运行的自动化测试、脚本采集和外部 MCP 客户端。控制台保留日志，运行期间应保持窗口打开。
+
+也可以在安装目录的 PowerShell 中运行：
+
+```powershell
+.\pxviewd.exe --help
+.\pxviewd.exe --port 10110 --ws-port 10430
+```
+
+默认 MCP 端口为 10110，WebSocket 端口为 10430。更换端口时应同时调整客户端连接配置。完成采集、保存数据后，按 Ctrl+C 结束服务。
+
+Daemon 不等于 CLI：前者提供服务，后者连接服务。它也不是 Windows 系统服务：此快捷方式启动的是普通控制台进程。
+
+## 本地自动化文档、官网与卸载
+
+**PXView Automation Docs** 打开随安装包提供的 Markdown 命令参考文件，无需网络即可阅读。如果 Windows 未关联 Markdown 文件，可用文本编辑器打开安装目录中的 `share/pxview/python/docs/cli-reference.md`。
+
+**Website** 打开产品网站。**Uninstall** 启动卸载程序。升级或卸载前，应先结束采集、保存需要保留的文件，并退出正在运行的 PXView、Agent 和 Daemon。
+
+## 各入口如何协作？
+
+<Mermaid chart={"flowchart TD\n GUI[PXView 图形界面] --> Core[PXView Core]\n Agent[PXView Agent] -->|启动| Headless[PXView 无界面子进程]\n Headless --> Core\n Daemon[PXView Daemon] --> Core\n CLI[CLI / Python / 外部 AI] --> MCP[MCP 服务]\n MCP -->|连接其中一个运行实例| GUI\n MCP --> Headless\n MCP --> Daemon\n Core --> HW[逻辑分析仪]"} />
+
+Core 表示各运行方式共用的核心代码，而不是必须另外启动的中央进程。GUI、Agent 启动的后台进程和 Daemon 各自拥有运行实例及会话状态；CLI、Python SDK、Claude Code、Codex 和 DeepSeek Harness 则通过 MCP 连接相应实例。
+
+## 我应该打开哪个？
+
+| 需求 | 推荐入口 |
+| --- | --- |
+| 手动采集、测量、协议解码 | PXView |
+| 独立桌面窗口中的自然语言分析 | PXView Agent |
+| 在已有 GUI 中使用外部 AI | PXView + MCP 客户端 |
+| 在命令行操作已有服务 | PXView CLI |
+| 持续运行无界面自动化服务 | PXView Daemon |
+| 批量测试或集成到自己的程序 | PXView Daemon + CLI 或 Python SDK |
+| 离线查询命令 | PXView Automation Docs |
+
+初次使用建议只运行一个负责硬件采集的实例。GUI、Agent 后台和 Daemon 可能竞争同一个 USB 设备或默认监听端口。不要为了使用 CLI 再重复启动服务，也不要在未确认设备归属时开启多个采集实例。
+
+## 安装目录中的主要文件
+
+```text
+PXView/
+├── PXView.exe
+├── PXView-Agent.exe
+├── pxviewd.exe
+├── pxview-cli.cmd
+├── python.exe
+├── python._pth
+└── share/
+    └── pxview/
+        └── python/
+            ├── pxview_automation/
+            └── docs/
+                ├── cli-reference.md
+                └── examples.md
+```
+
+这是主要入口及自动化资源的简化目录，并非完整文件清单。安装目录以安装时选择的位置为准。保留同目录的运行库和资源，不要只复制单个 EXE 到其他目录运行。
+
+更多内容见 [安装与认识软件](/docs/manual/installation) 和 [技术参考](/docs/reference)。

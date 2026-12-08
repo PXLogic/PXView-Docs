@@ -1,0 +1,188 @@
+---
+title: Python API Reference
+description: Signatures for the 45 MCP tools and the Python SDK methods
+---
+
+McpClient provides Python methods with the same names as the 45 MCP tools. Python parameters generally use snake_case while the server JSON uses camelCase; extra keyword arguments to `start_capture` are passed straight through to the server.
+
+## Connection
+
+```python
+from pxview_automation import McpClient
+
+with McpClient() as client:
+    client.connect()
+    print(client.tool_names)
+```
+
+For the complete server-side parameters see the [MCP API Explorer](/en/docs/reference/mcp-schema).
+
+## Work modes
+
+| Python method | Purpose |
+|---|---|
+| `switch_work_mode(mode, timeout=None)` | Switch the work mode |
+| `get_work_mode(timeout=None)` | Query the current mode |
+| `get_supported_work_modes(timeout=None)` | Query the supported modes |
+
+## Devices and channels
+
+| Python method | Purpose |
+|---|---|
+| `get_devices(include_simulation_devices=None, timeout=None)` | List devices |
+| `get_channels(timeout=None)` | Query channels |
+| `refresh_device_list(timeout=None)` | Rescan for devices |
+| `connect_device(device_id, timeout=None)` | Connect a device |
+| `disconnect_device(device_id=None, timeout=None)` | Disconnect a device |
+
+## Capture control
+
+| Python method | Purpose |
+|---|---|
+| `start_capture(device_id=None, logic_device_configuration=None, capture_configuration=None, timeout=None, **extra)` | Start a capture |
+| `stop_capture(timeout=None)` | Stop the capture |
+| `wait_capture(timeout_seconds=300.0, timeout=None)` | Wait for completion |
+| `get_capture_status(timeout=None)` | Query the capture status |
+
+## Sessions and files
+
+| Python method | Purpose |
+|---|---|
+| `list_sessions(timeout=None)` | List sessions |
+| `create_session(name=None, device_id=None, file_path=None, timeout=None)` | Create a session |
+| `destroy_session(session_id, timeout=None)` | Destroy a session |
+| `set_active_session(session_id, timeout=None)` | Switch the active session |
+| `get_session_status(timeout=None)` | Query the session status |
+| `load_capture(filepath, timeout=None)` | Load a capture file |
+| `save_capture(filepath, timeout=None)` | Save a capture file |
+| `close_capture(timeout=None)` | Close the capture data |
+
+## Protocol decoding
+
+| Python method | Purpose |
+|---|---|
+| `list_analyzers(timeout=None)` | List decoders |
+| `get_analyzer_options(analyzer_name, timeout=None)` | Query decoder options |
+| `add_analyzer(analyzer_name, settings=None, device_id=None, analyzer_label=None, stack_on_analyzer_id=None, timeout=None)` | Add a decoder |
+| `remove_analyzer(analyzer_id, timeout=None)` | Remove a decoder |
+| `get_analyzer_results(analyzer_id, start_sample=None, end_sample=None, max_count=1000, ann_class=None, timeout=None)` | Read decoding results |
+| `get_active_decoders(timeout=None)` | List active decoders |
+| `clear_all_decoders(timeout=None)` | Clear all decoders |
+| `reconfigure_decoder(analyzer_id, options=None, channel_map=None, timeout=None)` | Reconfigure a decoder |
+
+## Parameter configuration
+
+| Python method | Purpose |
+|---|---|
+| `set_sample_config(sample_rate=None, sample_limit=None, time_base=None, collect_mode=None, repeat_interval=None, timeout=None)` | Set sampling parameters |
+| `configure_channel(channel_index, enabled=None, name=None, timeout=None)` | Configure a channel |
+| `configure_trigger(stage_count=None, config_json=None, source=None, slope=None, horiz_pos=None, holdoff=None, margin=None, channel=None, timeout=None)` | Query or set the trigger |
+| `configure_probe(channel_index, vdiv=None, coupling=None, vfactor=None, map_default=None, timeout=None)` | Query or set the probe |
+| `configure_glitch_filter(channels=None, thresholds=None, modes=None, timeout=None)` | Configure glitch filtering |
+| `configure_signal_invert(channels=None, invert_states=None, timeout=None)` | Configure signal inversion |
+| `get_config(key, type, timeout=None)` | Read a generic configuration value |
+| `set_config(key, type, value, timeout=None)` | Write a generic configuration value |
+| `set_export_config(start_sample, end_sample, timeout=None)` | Set the export range |
+
+## Waveforms and measurements
+
+| Python method | Purpose |
+|---|---|
+| `get_samples(channel_index, channel_type, start_sample=0, end_sample=None, timeout=None)` | Read raw samples |
+| `find_next_edge(channel_index, from_sample, rising_edge=True, timeout=None)` | Find an edge |
+| `find_pattern(from_sample, *, channel_index=None, pattern=None, channels=None, timeout=None)` | Find a signal pattern |
+| `get_measurement_results(types=None, timeout=None)` | Query measurement results |
+| `configure_cursors(action='get', sample_pos=None, index=None, timeout=None)` | Manage cursors |
+| `configure_error_state(action='get', timeout=None)` | Query or clear the error state |
+
+## Data export
+
+| Python method | Purpose |
+|---|---|
+| `export_raw_data(format, directory, digital_channels=None, analog_channels=None, analog_downsample_ratio=1, iso8601_timestamp=False, timeout=None)` | Export raw data |
+| `export_data_table_csv(filepath, analyzer_id=None, *, radix_type=0, analyzers=None, iso8601_timestamp=False, timeout=None)` | Export the decode table |
+
+## Python convenience methods
+
+The methods below are SDK wrappers, not additional MCP tools.
+
+| Method | Purpose |
+|---|---|
+| `get_sample_config(timeout=None)` | Get the sampling configuration through get_session_status |
+| `get_decoder_class_names(decoder_name, timeout=None)` | Temporarily add a decoder and read its annotation classes |
+| `get_cursors(timeout=None)` | Read the cursors |
+| `add_cursor(sample_pos, timeout=None)` | Add a cursor |
+| `remove_cursor(index, timeout=None)` | Remove a cursor |
+| `clear_cursors(timeout=None)` | Clear all cursors |
+| `get_samples_meta(channel_index, channel_type, start_sample=0, end_sample=None, timeout=None)` | Read samples plus range metadata |
+| `unpack_logic_samples(data)` | Expand bit-packed data into 0/1 bytes |
+| `dump_schema(filepath=None)` | Export the live tool definitions |
+| `get_demo_device()` | Find the demo device |
+| `get_hardware_device()` | Find a hardware device |
+| `get_devices_typed(include_simulation_devices=None, timeout=None)` | Typed device results |
+| `get_channels_typed(timeout=None)` | Typed channel results |
+| `get_capture_status_typed(timeout=None)` | Typed capture status results |
+| `get_sample_config_typed(timeout=None)` | Typed sampling configuration results |
+| `safe_capture_and_wait(device_id, logic_config=None, capture_config=None, wait_timeout=60.0)` | Capture and wait |
+| `ping()` | Check the server connection |
+| `wait_for_server(timeout=60.0, interval=1.0)` | Wait for the server to become available |
+| `connect()` | Initialize the connection |
+| `disconnect()` | Disconnect the client |
+
+## PXView high-level interface
+
+| Method |
+|---|
+| `add_decoder(protocol, channel_map=None, options=None, *, device_id=None, label=None, stack_on=None)` |
+| `capture(device_id, *, channels=None, analog_channels=None, sample_rate=None, duration_s=None, sample_count=None, threshold_v=None, instant=False, trigger_channel=None, trigger_type=None, wait=True, wait_timeout_s=300.0)` |
+| `capture_and_decode(device_id, protocol, channel_map, *, channels=None, sample_rate=None, duration_s=None, sample_count=None, decoder_options=None, wait_timeout_s=300.0)` |
+| `capture_and_wait(device_id, *, channels=None, sample_rate=None, duration_s=None, sample_count=None, wait_timeout_s=300.0)` |
+| `capture_typed(device_id, *, device_config, capture_config=None, wait=True, wait_timeout_s=300.0)` |
+| `clear_decoders()` |
+| `close()` |
+| `connect()` |
+| `disable_channel(index)` |
+| `disconnect()` |
+| `enable_channel(index)` |
+| `export(format='csv', directory='.', *, digital_channels=None, analog_channels=None, analog_downsample_ratio=1, iso8601_timestamp=False)` |
+| `export_decoder_table(filepath, analyzer_id, *, radix_type=0, iso8601_timestamp=False)` |
+| `find_device(demo=False, hardware=False, driver=None)` |
+| `get_analog_samples(channel, start=0, count=None)` |
+| `get_channels()` |
+| `get_decoder_results(analyzer_id, *, max_count=1000)` |
+| `get_demo_device()` |
+| `get_logic_samples(channel, start=0, count=None, *, unpack=False)` |
+| `get_logic_samples_meta(channel, start=0, count=None)` |
+| `get_sample_rate()` |
+| `get_status()` |
+| `get_status_typed()` |
+| `list_active_decoders()` |
+| `list_decoders()` |
+| `list_devices(include_sim=False)` |
+| `list_devices_typed(include_sim=False)` |
+| `load(filepath)` |
+| `save(filepath)` |
+| `scan_devices()` |
+| `set_sample_rate(rate)` |
+| `stop_capture()` |
+
+## PXViewProcess background process
+
+```python
+from pxview_automation import PXViewProcess, McpClient
+
+with PXViewProcess(exe_path="C:/PXView/PXView.exe") as proc:
+    with McpClient(url=f"http://127.0.0.1:{proc.port}/mcp") as client:
+        client.connect()
+        print(client.get_devices(include_simulation_devices=True))
+```
+
+When the context exits, the process manager stops the background process it started itself.
+
+## Capture parameters and returned data
+
+The capture mode `captureMode` supports single, manual, repeat, and loop; the hardware mode `channelMode` supports Buffer and Stream. Stream ignores the duration and sample-count limits and must be stopped explicitly. Omit `device_id` when a session has already been established. Configure triggering separately with `configure_trigger`. Logic samples are in LSB-first bit-packed format; use `get_samples_meta` to confirm `first_sample`, `sample_count`, and `truncated`, and do not mistake the returned byte count for a sample count.
+
+## Exception handling
+
+`PxvError` is the SDK's base exception class; `McpError` indicates a tool error, `McpConnectionError` a connection failure, `ProcessError` a background process management error, and `ConfigError` indicates that parameters cannot be mapped onto the current interface.

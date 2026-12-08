@@ -1,0 +1,71 @@
+---
+title: Serial Bytes in Practice
+description: Assemble eight data bits into one byte on the clock rising edge.
+---
+
+import { ByteLesson } from '@/components/decoder-learning';
+
+## Define the protocol
+
+Start with the simplest synchronous serial protocol: sample DATA on the CLK rising edge, MSB first, eight bits per byte. Assume the input starts on a byte boundary and has no chip select or checksum. This is the basic exercise before learning real protocols such as SPI.
+
+<ByteLesson />
+
+## Python implementation
+
+Copy the directory of the [first Python decoder](/en/docs/decoders/python-decoder), rename it to `serial_byte`, and change the class `id`, `name`, `longname`, and `desc` to the new protocol's names. Keep the way `reset` and `start` register the annotation, and replace the channels and annotations:
+
+```python
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    annotations = (('byte', 'Byte'),)
+    annotation_rows = (('bytes', 'Bytes', (0,)),)
+```
+
+Replace `decode`:
+
+```python
+    def decode(self):
+        while True:
+            value = 0
+            for i in range(8):
+                clk, data = self.wait({0: 'r'})
+                if i == 0:
+                    ss = self.samplenum
+                value = (value << 1) | data
+            self.put(ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{value:02X}']])
+```
+
+Each outer loop receives one new byte. No `put` happens until all eight bits have been received.
+
+## C implementation
+
+Start from the complete file of the [C Decoder Quick Start](/en/docs/decoders/c-decoder), change the metadata, the channel array and its count, and the annotation labels, then replace the loop in the decode function with the logic below. Keep the instance state and the output registration.
+
+```c
+while (1) {
+    uint64_t ss = 0;
+    unsigned int value = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+            return;
+        if (i == 0)
+            ss = di_samplenum(di);
+        value = (value << 1) | (c_pin(di, 1) & 1u);
+    }
+    char text[16];
+    snprintf(text, sizeof(text), "0x%02X", value);
+    c_put(di, ss, di_samplenum(di), s->out_ann, 0, text);
+}
+```
+
+Channel 0 is the clock and channel 1 is the data. `c_pin` reads the level at the matched sample point and does not advance the sample position.
+
+## Adding frame boundaries
+
+Real SPI usually uses CS to delimit a transfer, and CPOL and CPHA together determine the sampling edge. Clear the byte state at the start of each new frame, handle incomplete fields when chip select ends early, and then wait for the next chip select.
+
+Exercise: add a bit-order option so that LSB first uses `value |= bit << i`; then design an abnormal input where chip select is released in the middle. Compute the expected results independently using the method in [Testing and Verification](/en/docs/decoders/testing).

@@ -1,0 +1,28 @@
+---
+title: Hardware and Software Triggering
+description: Turn trigger conditions into sample positions, not USB callback timestamps.
+---
+
+## What the trigger position means
+
+Take the sample sequence 0 0 1 1 0 with sample indices starting at 0; the rising edge is at index 2. At a 1 MHz sample rate, the trigger instant is 2 µs relative to the first sample.
+
+```python
+samples = [0, 0, 1, 1, 0]
+print(next(i for i in range(1, len(samples))
+           if samples[i-1] == 0 and samples[i] == 1))
+```
+
+Expected output: 2.
+
+## Software triggering
+
+The demo and CH32H417 use `sr_session_trigger_get` to read the session trigger condition, compute the pre-trigger capacity from `capture_ratio` and the sample limit, and create the state with `soft_trigger_logic_new`. When data spans USB packets, the last sample of one packet and the first sample of the next can also form an edge.
+
+## Hardware triggering
+
+An MCU or FPGA performs the match and returns the trigger position along with the captured data. The driver must deliver pre- and post-trigger data based on sample indices; the moment the host receives a USB packet is not the trigger position.
+
+## Acceptance checks
+
+With a known square wave, set a rising edge and a falling edge and check that the trigger position lands on the correct edge in each case. Change the pre-trigger ratio and verify the sample windows before and after. Then check user-initiated stop when no trigger occurs, and repeated captures. The driver does not manipulate PXView's tab trigger state directly.

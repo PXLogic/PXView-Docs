@@ -1,0 +1,33 @@
+---
+title: Designing a Driver from the Hardware Specification
+description: Turn firmware commands, responses, and data layout into testable driver code.
+---
+
+## Write the protocol table first
+
+For every command, record the command number, direction, length, parameter units, byte order, response code, timeout, and error states. For the sample stream, record the channel bit order, per-sample width, frame header, packet sequence numbers, and trailer handling rules.
+
+Taking CH32H417's logic parameter setup as an example, command A0 carries the sample bit width and divider index, and B0 is the corresponding response. Test command encoding and response parsing offline before anything else.
+
+## A minimal runnable experiment
+
+Download [ch32_frame.py](/driver-labs/ch32_frame.py).
+
+```bash
+python ch32_frame.py
+```
+
+Verify a correct frame, an error response code, a short response, and an error state in turn. Then change the payload length and watch the boundary checks.
+
+## Mapping the protocol onto libsigrok
+
+| Firmware capability | Driver interface |
+| --- | --- |
+| Device descriptor | scan |
+| Sampling clock and channel modes | config_list / config_set |
+| Setting and querying parameters | Command layer in protocol.c |
+| Start and stop commands | dev_acquisition_start / stop |
+| Sample byte stream | SR_DF_LOGIC |
+| Trigger position | Trigger notification and sample counting |
+
+Start with the minimum: recognize the device, a fixed sample rate, one usable channel, and a finite capture. Then extend to parameters, continuous capture, and triggering. Every added capability needs its own observable acceptance result.

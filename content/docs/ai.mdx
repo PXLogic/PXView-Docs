@@ -92,6 +92,18 @@ WebUI 会自动在此地址后追加 /chat/completions，因此不要填写完�
 
 使用其他兼容供应商时，需要同时替换 LLM 接口地址、API Key 和模型 ID，不要混用不同供应商的配置。
 
+DeepSeek 官方 API 配置示例：
+
+| 字段 | 示例值 |
+| --- | --- |
+| MCP 服务地址 | `http://127.0.0.1:10110` |
+| LLM 接口地址 | `https://api.deepseek.com` |
+| LLM API Key | 在 [DeepSeek 开放平台](https://platform.deepseek.com/) 创建的密钥 |
+| LLM 模型 | `deepseek-flash` |
+| 系统提示词 | 保留默认值 |
+
+模型与工具调用能力以 [DeepSeek API 文档](https://api-docs.deepseek.com/zh-cn/) 为准。如果使用 DeepSeek Harness（DSH），请参照 [MCP 接入](/docs/mcp) 中的 DSH 配置，而不是在 PXView WebUI 中填写模型密钥。
+
 ### 第六步：保存并测试
 
 点击设置面板底部的 **保存**，返回主界面。如果右侧显示离线，先点击连接设备。随后在对话框输入「请查询当前设备，不要开始采集」，点击发送。

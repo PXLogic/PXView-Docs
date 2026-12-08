@@ -1,0 +1,20 @@
+---
+title: AI-Assisted Driver Development
+description: Constrain generated driver code with the real protocol and executable tests.
+---
+
+## Supply evidence first
+
+Give the AI the hardware specification, descriptor output, command table, known sample bytes, expected waveform, and the current libsigrok headers. Ask it to list the unknown fields first, and do not allow it to guess command numbers or endpoints.
+
+## Generate in stages
+
+Start by generating offline command encode/decode tests, then the scan and config interfaces, and only afterwards open, start, receive, and stop. Change exactly one verifiable stage at a time.
+
+For example: ask it to design offline unit tests for CH32H417's 64-byte command frame, covering length overruns, error response codes, and error states. It must not access a real device and must not modify the firmware.
+
+## Let results constrain the next step
+
+Run the scripts in [Testing and Verification](/en/docs/hardware/testing), and hand the real failure logs together with a minimal reproduction input to the AI for analysis. Hardware writes, upgrades, and continuous captures must use a matching firmware protocol and known test conditions.
+
+AI can help read source code, organize configuration tables, and localize anomalies, but device ports, electrical limits, firmware capabilities, and sampling correctness must be verified on real hardware.

@@ -1,0 +1,95 @@
+---
+title: libusb API Reference
+description: USB device enumeration, interface management, synchronous commands, asynchronous transfers, and the Windows extension interface.
+---
+
+## Device enumeration
+
+```c
+ssize_t libusb_get_device_list(libusb_context *ctx, libusb_device ***list);
+void libusb_free_device_list(libusb_device **list, int unref_devices);
+int libusb_get_device_descriptor(libusb_device *dev,
+    struct libusb_device_descriptor *desc);
+libusb_device *libusb_ref_device(libusb_device *dev);
+void libusb_unref_device(libusb_device *dev);
+```
+
+`ctx` is the libusb context; drivers usually reuse `drvc->sr_ctx->libusb_ctx`. `get_device_list` returns the device count or a negative error code. Passing 1 when freeing the list releases the references held by the list; if a device instance still needs to keep a pointer, it should hold its own reference.
+
+See [USB Communication Basics](/en/docs/hardware/usb-basics) and [CH32H417 in Practice](/en/docs/hardware/ch32-lab).
+
+## Open, claim interface, close
+
+```c
+int libusb_open(libusb_device *dev, libusb_device_handle **handle);
+int libusb_claim_interface(libusb_device_handle *handle, int interface_number);
+int libusb_release_interface(libusb_device_handle *handle, int interface_number);
+void libusb_close(libusb_device_handle *handle);
+```
+
+A successful `open` yields a handle. `claim` takes the interface number defined by the descriptor, not an endpoint address. On failure, release whatever has already been acquired. Before closing, finish all acquisition transfers and callbacks, then release and close.
+
+## Synchronous transfers
+
+```c
+int libusb_bulk_transfer(libusb_device_handle *handle,
+    unsigned char endpoint, unsigned char *data,
+    int length, int *transferred, unsigned int timeout);
+```
+
+The most significant bit of `endpoint` selects IN or OUT; `length` is in bytes, `transferred` is the length actually completed, and `timeout` is in milliseconds. It returns 0 on success and a negative error code on failure. Even on success you must check whether the actual length matches the protocol.
+
+```c
+int actual = 0;
+int ret = libusb_bulk_transfer(handle, ep, buffer, expected, &actual, 500);
+if (ret != 0 || actual != expected)
+    return SR_ERR;
+```
+
+This assumes a fixed-length protocol; a protocol that allows short packets must parse according to the actual length.
+
+## Asynchronous transfers
+
+```c
+struct libusb_transfer *libusb_alloc_transfer(int iso_packets);
+int libusb_submit_transfer(struct libusb_transfer *transfer);
+int libusb_cancel_transfer(struct libusb_transfer *transfer);
+void libusb_free_transfer(struct libusb_transfer *transfer);
+```
+
+Bulk uses `alloc_transfer(0)`; fill in the handle, endpoint, buffer, length, callback, user context, and timeout with `libusb_fill_bulk_transfer`. A successful submit does not mean the transfer has completed; the callback handles the result based on `status` and `actual_length`. `cancel` is also asynchronous, so the corresponding resources may only be freed after the cancellation completion callback arrives.
+
+| Status | Handling |
+| --- | --- |
+| LIBUSB_TRANSFER_COMPLETED | Process the bytes actually received; resubmit if still running |
+| LIBUSB_TRANSFER_CANCELLED | Exit without resubmitting |
+| LIBUSB_TRANSFER_NO_DEVICE | Enter the device-disconnect cleanup path |
+| LIBUSB_TRANSFER_TIMED_OUT | Retry or finish as the acquisition protocol dictates |
+| LIBUSB_TRANSFER_STALL | Recover or stop as the protocol dictates |
+
+## Event loop
+
+```c
+int libusb_handle_events_timeout_completed(libusb_context *ctx,
+    struct timeval *tv, int *completed);
+```
+
+Dispatch callbacks through the existing event source or driver event thread. CH32H417 uses `usb_source_add` and `ch32_usb_event`. Never wait for its own completion inside a transfer's completion callback.
+
+## Windows extension interface
+
+PXView's libusb fork provides `libusb_set_raw_io_default` and `libusb_set_raw_io`. The former fixes the handle's default policy before claim; the latter acts on a specific endpoint. A stock system libusb does not provide these extensions; project drivers guard them with `HAVE_LIBUSB_OS_HANDLE`.
+
+```c
+#ifdef HAVE_LIBUSB_OS_HANDLE
+libusb_set_raw_io_default(handle, 0);
+#endif
+```
+
+The short-command protocols of PXLogic and CH32H417 use the policy above; fx2lafw depends on a streaming pipeline with RAW_IO enabled by default. See [RAW_IO](/en/docs/hardware/raw-io) for details.
+
+## Diagnosing errors
+
+`libusb_error_name(ret)` converts an error code into a name. ACCESS usually involves permissions or the system driver; NO_DEVICE means the device has gone away; TIMEOUT should be judged against what the protocol expects. An interface already in use, a wrong endpoint, and a firmware protocol mismatch each need separate investigation.
+
+The interface declaration follows `libusb/libusb/libusb.h` in the repository.

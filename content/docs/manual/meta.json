@@ -3,6 +3,7 @@
   "pages": [
     "index",
     "installation",
+    "launch-options",
     "theme",
     "connection",
     "first-capture",

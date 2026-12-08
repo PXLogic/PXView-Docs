@@ -1,0 +1,121 @@
+---
+title: libsigrok Driver API Reference
+description: Public interfaces, driver callbacks, configuration keys, device resources, and session data packets.
+---
+
+## Public API and internal API
+
+Public interfaces are declared in `libsigrok/include/libsigrok/proto.h`, with structs and enums in `libsigrok.h`; driver-internal helpers live in `src/libsigrok-internal.h`. Drivers are built with the current project and are not an independent DLL plugin ABI.
+
+## Initialization and scanning
+
+```c
+int sr_driver_init(struct sr_context *ctx, struct sr_dev_driver *driver);
+GSList *sr_driver_scan(struct sr_dev_driver *driver, GSList *options);
+GSList *std_scan_complete(struct sr_dev_driver *di, GSList *devices);
+```
+
+The first two are called by the application into the driver; `std_scan_complete` is used by a driver implementing `scan`. `options` is a list of `sr_config` and `devices` is a list of `sr_dev_inst`. `std_scan_complete` sets the driver and registers the instances.
+
+## Devices and channels
+
+```c
+struct sr_channel *sr_channel_new(struct sr_dev_inst *sdi,
+    int index, int type, gboolean enabled, const char *name);
+int std_dev_clear_with_callback(const struct sr_dev_driver *driver,
+    std_dev_clear_callback clear_private);
+```
+
+`index` identifies the channel; logic channels use `SR_CHANNEL_LOGIC`. `clear_private` frees resources inside the private struct, and the standard function frees `sdi->priv` itself.
+
+## Configuration public interface
+
+```c
+int sr_config_get(const struct sr_dev_driver *driver,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg,
+    uint32_t key, GVariant **data);
+int sr_config_set(const struct sr_dev_inst *sdi,
+    const struct sr_channel_group *cg, uint32_t key, GVariant *data);
+int sr_config_list(const struct sr_dev_driver *driver,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg,
+    uint32_t key, GVariant **data);
+```
+
+A `cg` of NULL means device-level configuration. GET and LIST return a GVariant that the caller frees according to the interface's ownership rules; SET takes a type matching the configuration key. The public entry points check the driver's declared capabilities.
+
+The driver callbacks themselves use a different argument order:
+
+```c
+int config_get(uint32_t key, GVariant **data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+int config_set(uint32_t key, GVariant *data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+int config_list(uint32_t key, GVariant **data,
+    const struct sr_dev_inst *sdi, const struct sr_channel_group *cg);
+```
+
+| Key | Type or purpose |
+| --- | --- |
+| SR_CONF_SAMPLERATE | uint64, Hz |
+| SR_CONF_LIMIT_SAMPLES | uint64, sample count |
+| SR_CONF_CAPTURE_RATIO | uint64, percent |
+| SR_CONF_CONN | string |
+| SR_CONF_DEVICE_OPTIONS | Query the driver's or device's capability list |
+| SR_CONF_SCAN_OPTIONS | Query scan parameters |
+| SR_CONF_TRIGGER_MATCH | List of trigger match types |
+
+For example:
+
+```c
+case SR_CONF_SAMPLERATE:
+    *data = g_variant_new_uint64(devc->samplerate);
+    return SR_OK;
+```
+
+For more configuration examples, see [Device Configuration and Channels](/en/docs/hardware/configuration).
+
+## Session public API
+
+```c
+int sr_session_start(struct sr_session *session);
+int sr_session_run(struct sr_session *session);
+int sr_session_stop(struct sr_session *session);
+int sr_session_is_running(struct sr_session *session);
+```
+
+The application creates a session, adds devices, configures callbacks, then starts acquisition and runs the event loop. Drivers implement `dev_acquisition_start` and `dev_acquisition_stop`; a driver must not recursively start the whole session from inside itself.
+
+## Driver event sources and data delivery
+
+```c
+int sr_session_source_add(struct sr_session *session, int fd,
+    int events, int timeout, sr_receive_data_callback cb, void *cb_data);
+int sr_session_send(const struct sr_dev_inst *sdi,
+    const struct sr_datafeed_packet *packet);
+int sr_dev_acquisition_stop(struct sr_dev_inst *sdi);
+```
+
+For a timed event source, follow the demo's `fd = -1`, `events = 0`, `timeout = 25 ms`. The callback receives `fd`, `revents`, and `cb_data`; return `G_SOURCE_CONTINUE` to keep the event source and `G_SOURCE_REMOVE` to end it.
+
+| Helper | Purpose |
+| --- | --- |
+| std_session_send_df_header | Start the data stream |
+| std_session_send_df_trigger | Notify a trigger |
+| std_session_send_df_end | End the data stream |
+| sr_session_trigger_get | Retrieve the trigger configuration |
+| std_gvar_samplerates | Build a sample-rate list |
+| STD_CONFIG_LIST | Build a capability list |
+
+## Logic data packets
+
+`sr_datafeed_logic` contains `length`, `unitsize`, `block_bytes`, `format`, and `data`. SPLIT is ordered by sampling instant; CROSS is ordered by channel block, with a default block width of 8 bytes. The data must stay valid at least for the duration of the send call.
+
+For details see [Acquisition Lifecycle and Data Formats](/en/docs/hardware/datafeed), and verify both layouts with the [bit layout test script](/driver-labs/verify_samples.py).
+
+## Error values
+
+`SR_OK` means success, `SR_ERR_ARG` means an incorrect argument, `SR_ERR_NA` means unsupported, `SR_ERR_MALLOC` means memory allocation failed, and `SR_ERR` means a general error. Use the appropriate error value; do not treat libusb's negative error codes as libsigrok error codes.
+
+## Real implementations
+
+Read `libsigrok/src/std.c`, `hwdriver.c`, `session.c`, and the `api.c` of demo, fx2lafw, and wch-ch32h417. The signatures above correspond to the headers in the current repository.

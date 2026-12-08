@@ -1,0 +1,29 @@
+---
+title: Real Driver Case Studies
+description: Pick a reference driver from the PXView repository based on what you want to learn.
+---
+
+## Which driver to start with
+
+| Driver | Good for learning |
+| --- | --- |
+| demo | Virtual devices, configuration, timed sampling, software triggering |
+| fx2lafw | USB enumeration, firmware, standard logic data, multi-transfer acquisition |
+| wch-ch32h417 | USB 2/3 enumeration, model matching, a separate communication module |
+| sipeed-slogic-analyzer | Dynamic sample rates, channel modes, USB event handling |
+| pxlogic | A proprietary register protocol, RAW_IO policy, high-speed channel-blocked data |
+
+## Recommended reading order
+
+Start with the `sr_dev_driver` registration table at the end of each driver's `api.c`, then trace from `scan` and `config_get`/`set`/`list` into `open` and `start`. Next read the private structs in `protocol.h`, and finally trace data reception and the shutdown path in `protocol.c`.
+
+CH32H417's `ch32_usb.c` separates communication from the device protocol and is a good structural reference for a complex USB driver. PXLogic disables RAW_IO before claim in both device open and scan; fx2lafw depends on the multi-transfer pipeline with RAW_IO enabled by default. See [Driver Architecture and Device Compatibility](/en/docs/hardware/connection) for details.
+
+When developing a new device, reuse the standard configuration keys and the SPLIT data format first, and use PXView's proprietary extensions only when the firmware protocol genuinely requires them.
+
+## Related projects
+
+- [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok): the PXView driver branch.
+- [sigrok](https://sigrok.org/): the upstream device ecosystem.
+- [PXLogic/libusb](https://github.com/PXLogic/libusb): the customized Windows USB communication library.
+- [Decoder Development](/en/docs/decoders): protocol interpretation of the raw data.

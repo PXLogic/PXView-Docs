@@ -1,0 +1,156 @@
+---
+title: Digital Signals and Edges
+description: Read digital inputs with conditional waits.
+---
+
+import { PulseLesson } from '@/components/decoder-learning';
+
+A logic signal takes the value 0 or 1. A change from 0 to 1 is a rising edge, and a change from 1 to 0 is a falling edge. A high-level condition is not the same as a rising edge: within a stretch that stays high, there is a rising edge only at the beginning.
+
+<PulseLesson />
+
+## Conditional wait reference
+
+| Condition | Python | C |
+| --- | --- | --- |
+| Rising edge | self.wait(channel r in the dict) | CW_R(0) |
+| Falling edge | f | CW_F(0) |
+| Either edge | e | CW_E(0) |
+| High level | h | CW_H(0) |
+| Low level | l | CW_L(0) |
+| No edge | n | CW_N(0) |
+
+```python
+pins = self.wait({0: 'r', 1: 'h'})
+```
+
+This means channel 1 is high at the same time channel 0 rises. A list means OR between several condition groups.
+
+```c
+if (c_wait(di, CW_R(0), CW_H(1), CW_END) != SRD_OK)
+    return;
+```
+
+When a wait fails, end the current decoding run and stop using the old sample data. The engine's conditional waits continue across input chunks, so there is no need to sleep or poll manually.
+
+
+## Example 1: Reading the current pin values
+
+After waiting for the clock rising edge, read the data; CLK=0 and DATA=1 are internal indices.
+
+### Python
+
+```python
+clk, data = self.wait({0: 'r'})
+t = self.samplenum
+# data is the logic level at the matched sample.
+```
+
+### C
+
+```c
+if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+    return;
+uint8_t clk = c_pin(di, 0);
+uint8_t data = c_pin(di, 1);
+uint64_t t = di_samplenum(di);
+```
+
+`c_pin` does not advance the sample position, so you can read several mapped channels at the same match point.
+
+## Example 2: Waiting for an AND condition
+
+Sample the CLK rising edge only while the active-low CS is low. Assume CS=2.
+
+### Python
+
+```python
+clk, data, cs = self.wait({0: 'r', 2: 'l'})
+```
+
+### C
+
+```c
+if (c_wait(di, CW_R(0), CW_L(2), CW_END) != SRD_OK)
+    return;
+uint8_t data = c_pin(di, 1);
+```
+
+If CS is high when CLK rises, this condition group does not match.
+
+## Example 3: Waiting for an OR condition
+
+I²C uses SCL=0 and SDA=1. START, STOP, and clock sampling are three events that can be monitored at the same time.
+
+### Python
+
+```python
+scl, sda = self.wait([
+    {0: 'h', 1: 'f'},
+    {0: 'h', 1: 'r'},
+    {0: 'r'},
+])
+if self.matched & 1:
+    event = 'START'
+elif self.matched & 2:
+    event = 'STOP'
+elif self.matched & 4:
+    event = 'BIT'
+```
+
+### C
+
+```c
+if (c_wait(di, CW_H(0), CW_F(1), CW_OR,
+               CW_H(0), CW_R(1), CW_OR,
+               CW_R(0), CW_END) != SRD_OK)
+    return;
+
+uint64_t matched = di_matched(di);
+const char *event = NULL;
+if (matched & 1)
+    event = "START";
+else if (matched & 2)
+    event = "STOP";
+else if (matched & 4)
+    event = "BIT";
+```
+
+| Match bit | Condition group | Meaning |
+| --- | --- | --- |
+| 1 | 0 | START |
+| 2 | 1 | STOP |
+| 4 | 2 | Clock rising |
+
+`matched` is not a group index. If several conditions match at once, several bits may be set together. Here `elif` / `else if` states the priority of the start and stop events explicitly.
+
+## Example 4: Edge or timeout
+
+Wait for the signal to change, for at most 100 sampling intervals.
+
+### Python
+
+```python
+(pin,) = self.wait([{0: 'e'}, {'skip': 100}])
+if self.matched & 1:
+    event = 'edge'
+elif self.matched & 2:
+    event = 'timeout'
+```
+
+### C
+
+```c
+if (c_wait(di, CW_E(0), CW_OR, CW_SKIP(100),
+           CW_END) != SRD_OK)
+    return;
+if (di_matched(di) & 1) {
+    /* Edge occurred. */
+} else if (di_matched(di) & 2) {
+    /* Timeout. */
+}
+```
+
+At 1 MHz, 100 sampling intervals correspond to 100 µs, while at 10 MHz they are only 10 µs. A wait timeout is not an actual thread sleep duration.
+
+Exercise: change the SPI clock condition to a falling edge and observe how the sampled data changes for the same input. Continue with [SPI Decoding in Practice](/en/docs/decoders/spi-lab).

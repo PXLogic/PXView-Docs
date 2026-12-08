@@ -1,0 +1,189 @@
+---
+title: Annotations and Outputs
+description: Show decoding results on the waveform, or pass them to other decoders.
+---
+
+## The three parts of an annotation
+
+An annotation consists of a start sample number, an end sample number, a category, and text. The engine draws annotations according to the sample range, and `annotation_rows` decides which row annotations of the same kind go into.
+
+```python
+annotations = (('data', 'Data'), ('error', 'Error'))
+annotation_rows = (
+    ('data', 'Data', (0,)),
+    ('errors', 'Errors', (1,)),
+)
+```
+
+Register the output in `start`:
+
+```python
+self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+Emit one byte:
+
+```python
+self.put(100, 180, self.out_ann, [0, ['Data: 0x2A', '2A']])
+```
+
+`0` is the category number, while `self.out_ann` is the output stream ID. Long and short texts let the frontend pick what to display at each zoom level.
+
+The C version uses `c_reg_out` and `c_put`:
+
+```c
+int out = c_reg_out(di, SRD_OUTPUT_ANN, "demo");
+c_put(di, 100, 180, out, 0, "Data: 0x2A");
+```
+
+## Choosing the right output
+
+| Type | Purpose |
+| --- | --- |
+| ANN | Waveform annotations |
+| PROTO / PYTHON | Structured events consumed by an upper protocol layer |
+| BINARY | Binary data |
+| META | Statistics or metadata |
+
+Display text is not a protocol stacking interface. When the data needs further parsing, design stable commands and fields and read [Protocol Stacking](/en/docs/decoders/stacking).
+
+
+## Example 1: Multi-row annotations
+
+Put valid data and errors on different display rows.
+
+### Python
+
+```python
+annotations = (
+    ('data', 'Data'),
+    ('error', 'Error'),
+)
+annotation_rows = (
+    ('data', 'Data', (0,)),
+    ('error', 'Error', (1,)),
+)
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+
+def emit_byte(self, ss, es, value, valid):
+    if valid:
+        self.put(ss, es, self.out_ann,
+                 [0, [f'Data: 0x{value:02X}', f'{value:02X}']])
+    else:
+        self.put(ss, es, self.out_ann,
+                 [1, ['Invalid frame', 'Error']])
+```
+
+### C
+
+```c
+enum { ANN_DATA, ANN_ERROR };
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"},
+};
+static const int data_classes[] = {ANN_DATA};
+static const int error_classes[] = {ANN_ERROR};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", data_classes, 1},
+    {"error", "Error", error_classes, 1},
+};
+```
+
+In the description struct, set `.ann_labels = labels`, `.num_annotations = 2`, `.annotation_rows = rows`, and `.num_annotation_rows = 2`.
+
+```c
+static void emit_byte(struct srd_decoder_inst *di, int out,
+                      uint64_t ss, uint64_t es,
+                      unsigned value, int valid)
+{
+    if (valid) {
+        char text[32], short_text[8];
+        snprintf(text, sizeof(text), "Data: 0x%02X", value);
+        snprintf(short_text, sizeof(short_text), "%02X", value);
+        c_put(di, ss, es, out, ANN_DATA, text, short_text);
+    } else {
+        c_put(di, ss, es, out, ANN_ERROR, "Invalid frame", "Error");
+    }
+}
+```
+
+With value=42 and `valid` true, the long text is `Data: 0x2A` and the short text is `2A`; otherwise it emits to the Error row. Several text variants belong to the same annotation, not to several annotations.
+
+## Example 2: Display and pass protocol data at the same time
+
+The same byte can be shown on the waveform and also sent to a stacked layer. The lower decoder should declare an output protocol `demo_bus`, and the upper one declares an input `demo_bus`.
+
+### Python
+
+```python
+outputs = ['demo_bus']
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+    self.out_proto = self.register(srd.OUTPUT_PYTHON)
+
+def emit(self, ss, es, byte):
+    self.put(ss, es, self.out_ann, [0, [f'0x{byte:02X}']])
+    self.put(ss, es, self.out_proto, ['DATA', byte])
+```
+
+### C
+
+```c
+static const char *outputs[] = {"demo_bus", NULL};
+
+/* In start(), save both IDs in the instance state. */
+int out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "demo_bus");
+int out_proto = c_reg_out(di, SRD_OUTPUT_PROTO, "demo_bus");
+
+/* In decode(), use the saved IDs. */
+char text[16];
+snprintf(text, sizeof(text), "0x%02X", byte);
+c_put(di, ss, es, out_ann, 0, text);
+c_proto(di, ss, es, out_proto, "DATA", C_U8(byte), C_END);
+```
+
+In the C description struct, set `.outputs = outputs` and `.num_outputs = 1`. Protocol consumers do not need to parse display text; they read typed fields directly.
+
+## Example 3: Binary and statistics output
+
+In the Python class declare `binary = (('raw', 'Raw bytes'),)` and declare the matching binary category in the C description struct, then register the binary and numeric streams.
+
+### Python
+
+```python
+self.out_bin = self.register(srd.OUTPUT_BINARY)
+self.out_meta = self.register(
+    srd.OUTPUT_META, meta=(float, 'Frequency', 'Frequency in Hz'))
+
+self.put(ss, es, self.out_bin, [0, bytes([0x2A])])
+self.put(ss, es, self.out_meta, 1000.0)
+```
+
+### C
+
+```c
+int out_bin = c_reg_out(di, SRD_OUTPUT_BINARY, "demo");
+int out_meta = c_reg_meta(di, SRD_OUTPUT_META, "demo",
+                          "float", "Frequency", "Frequency in Hz");
+
+const unsigned char data[] = {0x2A};
+c_put_bin(di, ss, es, out_bin, 0, sizeof(data), data);
+c_put_meta_dbl(di, ss, es, out_meta, 1000.0);
+```
+
+Registration goes in `start` and emission goes in `decode`. Both the binary category declaration and the registered output ID are required.
+
+| Output | Content |
+| --- | --- |
+| ANN | Human-readable display text |
+| PYTHON / PROTO | Typed protocol events |
+| BINARY | Raw byte 0x2A |
+| META | Numeric value 1000.0 |
+
+## Common mistakes
+
+Passing sampling time (seconds) to `put`, using a row number as a category number, registering an output repeatedly, and using formatted text as stacking data all cause display or interface problems. For complete parameter documentation see [Python API](/en/docs/decoders/python-api) and [C API](/en/docs/decoders/c-api).

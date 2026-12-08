@@ -1,0 +1,77 @@
+---
+title: Command-Line Quick Start
+description: Query devices, capture signals, read waveforms, and export data from the terminal.
+---
+
+The CLI is useful for batch processing, automated tests, and terminal-based workflows. Use pxview-cli to control a running PXView MCP service directly.
+
+## Installation
+
+Python 3.8 or later is required. Run the following commands in the pxview-automation source directory:
+
+```powershell
+python --version
+python -m pip install -e .
+pxview-cli --help
+```
+
+## Start the service
+
+Start the MCP service in the PXView graphical interface, or launch the background process from the software installation directory:
+
+```powershell
+.\PXView.exe --headless
+```
+
+The default service address is 127.0.0.1:10110. Keep the service running and execute the following commands in another terminal.
+
+## Query devices
+
+```powershell
+pxview-cli list-devices
+```
+
+Select a device ID from the returned list. The examples below use 1; replace it with the actual Demo device ID returned by your query.
+
+## Capture signals
+
+```powershell
+pxview-cli capture --device 1 --channels 0,1 --rate 1M --time 1s
+pxview-cli status
+```
+
+These commands use digital channels 0 and 1 at 1 MHz for a one-second capture. The sample rate and channel settings must be supported by the device.
+
+## Read samples
+
+```powershell
+pxview-cli samples --channel 0 --start 0 --count 100 --type logic --format hex
+```
+
+## Export data
+
+```powershell
+pxview-cli export --format csv --dir ./output --digital-channels 0,1
+```
+
+The output directory is resolved on the computer hosting the PXView service. Acquisition and export must connect to the same service instance.
+
+## JSON output and interface discovery
+
+```powershell
+pxview-cli --json list-devices
+pxview-cli dump-schema --out mcp-schema.json
+```
+
+Place global options before the subcommand. For example, to use a different service port:
+
+```powershell
+pxview-cli --port 19110 list-devices
+```
+
+## Further reading
+
+- [Complete CLI Command Reference](/en/docs/reference/cli-reference)
+- [Python Automation](/en/docs/python)
+- [MCP Integration and Tool List](/en/docs/mcp)
+- [MCP API Explorer](/en/docs/reference/mcp-schema)

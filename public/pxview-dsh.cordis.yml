@@ -1,0 +1,7 @@
+- insert:
+    - id: mcp-pxview
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pxview
+        transport: streamable-http
+        url: http://127.0.0.1:10110/mcp

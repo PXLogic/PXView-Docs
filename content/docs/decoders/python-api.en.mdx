@@ -1,0 +1,149 @@
+---
+title: Python API Reference
+description: Common methods, metadata, and data output in Python API 3.
+---
+
+## Lifecycle
+
+| Method | When it is called and what it does |
+| --- | --- |
+| reset(self) | Initialize or reset instance state |
+| start(self) | Register outputs, read configuration |
+| metadata(self, key, value) | Receive metadata such as the sample rate |
+| decode(self) | Consume raw logic samples |
+| decode(self, ss, es, data) | Consume lower-layer protocol data |
+
+Raw input and stacked input use different `decode` signatures. For the concrete development process see [Python Decoder Development](/en/docs/decoders/python-decoder).
+
+## Waiting and reading
+
+| Member | Purpose |
+| --- | --- |
+| self.wait(conditions) | Wait for conditions to match, returning channel levels |
+| self.samplenum | Current absolute sample number |
+| self.matched | Bit mask of the matched condition groups |
+| self.has_channel(index) | Check whether a channel is mapped |
+| self.options[id] | Read user configuration |
+
+```python
+pins = self.wait([{0: 'r'}, {'skip': 100}])
+if self.matched & 1:
+    # Rising edge matched
+    pass
+if self.matched & 2:
+    # Sample-count condition matched
+    pass
+```
+
+## Registration and output
+
+```python
+self.out_ann = self.register(srd.OUTPUT_ANN)
+self.put(ss, es, self.out_ann, [0, ['Long text', 'Short']])
+```
+
+Protocol output uses OUTPUT_PYTHON; binary output uses OUTPUT_BINARY together with a declared `binary` category; statistical output uses OUTPUT_META with a `meta` tuple passed to `register`.
+
+## Common mistakes
+
+- Mistaking the `wait` return value for a sample number: read `self.samplenum` instead.
+- Treating `matched` as a single index: it is a bit mask.
+- Using an output ID as an annotation category number: they come from different definitions.
+- Forgetting to initialize instance state: reset the current frame state before each decoding run.
+
+The interface definitions are in `libsigrokdecode/type_decoder.c` and `module_sigrokdecode.c`; you can inspect real protocols through the [Decoder Explorer](/en/docs/reference/decoder-schema).
+
+
+## wait: condition syntax and return value
+
+```python
+pins = self.wait(conditions)
+```
+
+`conditions` may be omitted, or be a dictionary or a list of dictionaries. Conditions within one dictionary are ANDed; dictionaries within a list are ORed. The return value is a tuple of the current levels ordered by internal channel number.
+
+| Condition | Meaning |
+| --- | --- |
+| r / f | Rising / falling edge |
+| e | Either edge |
+| h / l | High / low level |
+| n | No edge |
+| skip | Wait for a number of sampling intervals |
+
+### Waiting for an event and a timeout together
+
+```python
+pins = self.wait([{0: 'e'}, {'skip': 200}])
+if self.matched & 1:
+    # Signal edge.
+    pass
+if self.matched & 2:
+    # Sample timeout.
+    pass
+```
+
+`skip` counts samples, not milliseconds. When computing a timeout, state the target absolute sample number explicitly. Do not use Python's `time.sleep` to wait for input.
+
+## register: creating output streams
+
+```python
+out = self.register(output_type, proto_id=None, meta=None)
+```
+
+| Parameter | Purpose |
+| --- | --- |
+| output_type | An OUTPUT_* constant from the sigrokdecode module |
+| proto_id | The protocol name associated with a protocol output |
+| meta | Type, name, and description triple for statistical output |
+
+It returns the output ID, which you store in an instance member; register a separate output for each kind of data.
+
+## put: submitting decoding results
+
+```python
+self.put(ss, es, output_id, data)
+```
+
+`ss` and `es` are absolute sample numbers, `output_id` comes from `register`, and the structure of `data` depends on the output type.
+
+### ANN: annotations
+
+```python
+self.put(ss, es, self.out_ann, [0, ['Data: 0x96', '96']])
+```
+
+Category 0 corresponds to the first element of `annotations`, not the first element of `annotation_rows`.
+
+### PYTHON: protocol data
+
+```python
+self.put(ss, es, self.out_proto, ['DATA', 0x96])
+```
+
+The upper layer receives this object in `decode(self, ss, es, data)`. The command strings and data structures are agreed by both protocol sides.
+
+### BINARY: byte streams
+
+Declare the category in the `binary` class attribute, for example `(('raw', 'Raw bytes'),)`, register OUTPUT_BINARY, then emit:
+
+```python
+self.put(ss, es, self.out_binary, [0, bytes([0x96])])
+```
+
+### META: numeric statistics
+
+```python
+self.out_meta = self.register(
+    srd.OUTPUT_META, meta=(float, 'Frequency', 'Frequency in Hz'))
+self.put(ss, es, self.out_meta, 1000.0)
+```
+
+## metadata and has_channel
+
+When the `metadata` key is `srd.SRD_CONF_SAMPLERATE`, the value is in Hz. Store the sample rate in the instance and check it is valid before use.
+
+`has_channel` takes the internal index and returns a boolean. When an optional channel is not mapped, do not create edge wait conditions on it.
+
+## Where to look in practice
+
+[UART](/en/docs/decoders/uart-lab) demonstrates absolute sample targets and `skip`; [SPI](/en/docs/decoders/spi-lab) demonstrates OR conditions and options; [I²C](/en/docs/decoders/i2c-lab) demonstrates a multi-event state machine.

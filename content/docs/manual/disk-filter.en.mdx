@@ -1,0 +1,91 @@
+---
+title: Disk Caching
+description: Extend Stream-mode acquisition capacity with disk files, configure the cache path, and monitor data writes.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+Long recordings of logic signals can exceed the amount of data that is practical to store in memory. PXView's disk caching feature uses disk files as the sample storage backend in Stream mode, extending the configurable acquisition capacity.
+
+## Open disk cache settings
+
+Click Options in the toolbar on the right. Scroll down in the device options panel to find Disk Cache and its associated settings.
+
+![Disk cache settings in PXView device options and the status bar below](/screenshots/disk-cache/settings.png)
+
+*The red box on the right highlights the disk cache settings; the one at the bottom highlights the cache status. The screenshot shows Buffer mode. Although disk caching is checked, actual disk-backed acquisition requires switching to a supported Stream mode.*
+
+## Settings
+
+Configure the options highlighted on the right, from top to bottom.
+
+| Option | Purpose |
+|---|---|
+| Disk cache | Enable the disk cache configuration; actual disk-backed acquisition also requires Stream mode |
+| Cache path | Directory for temporary cache files; click the adjacent folder icon to select it |
+| Disk buffer size (disk cache enabled) | Disk storage capacity, configurable from 1–1024 GB |
+| Memory buffer size (disk cache disabled) | Stream storage capacity without disk caching, configurable from 1–64 GB |
+
+Both buffers are set to 16 GB in the screenshot, but they do not combine into a 32 GB capacity. On Stream devices that support disk-based capture-depth calculations, the disk buffer setting applies when disk caching is enabled, and the memory buffer setting applies when it is disabled.
+
+If no cache path is set, PXView uses the PXView_cache folder in the system temporary directory. Choose a local SSD directory with sufficient free space and sustained write performance, and avoid filling the system drive.
+
+## How to use it
+
+1. Stop the current acquisition and open device options.
+2. Switch the operating mode to Stream (the device must support this mode).
+3. Enable disk caching.
+4. Choose a cache directory and set the disk buffer size according to the task and available disk space.
+5. Return to the acquisition toolbar and check the sample rate, channel count, and capture duration.
+6. Start acquisition and monitor the write rate and queue in the status bar.
+7. After acquisition, wait for data processing to finish, then use the File menu to save any data that needs to be retained.
+
+Disk caching provides temporary storage during acquisition. It is not the same as saving a capture file.
+
+## How it works
+
+PXView manages sample data using memory mapping (mmap). Stream acquisition with disk caching enabled creates a mapping backed by a disk file; without disk caching, it uses a memory mapping that is not backed by a designated cache file.
+
+Acquired data enters an asynchronous processing queue. A background thread processes the data into logic sample blocks and writes them into the mapped region. The operating system manages mapped pages and disk writeback.
+
+<Mermaid chart={"flowchart TD\n    A[Logic analyzer] --> B[USB data transfer]\n    B --> C[Asynchronous data queue]\n    C --> D[Background sample processing]\n    D --> E{Disk cache}\n    E -->|Stream and enabled| F[Disk file mapping]\n    E -->|Disabled| G[Memory mapping]\n    F --> H[Waveform display and protocol decoding]\n    G --> H"} />
+
+Disk caching does not eliminate RAM usage. The asynchronous queue, mapped pages, waveform display, and protocol decoding still require memory. If the disk cannot keep up with incoming data, the queue may grow and affect acquisition performance.
+
+## Cache capacity and capture duration
+
+For uncompressed digital logic data, estimate one bit per sample per channel.
+
+**Raw data rate (bytes/s) = sample rate (Sa/s) × channel count ÷ 8**
+
+**Theoretical capture duration (s) = available cache capacity (bytes) ÷ raw data rate (bytes/s)**
+
+For example, eight channels at 100 MSa/s produce approximately 100 MB/s (decimal) of raw data. With 16 GiB of capacity, the theoretical recording duration is approximately 172 seconds.
+
+Actual selectable durations and effective recording lengths depend on device capabilities, sample block alignment, additional storage overhead such as waveform indexes, system resources, and transfer speed. Refer to the software's duration options and actual acquisition results. For devices other than DSL/PXLogic, the current capture-duration selector uses a device-type-specific branch for disk-capacity calculations; use the actual available duration.
+
+## Inspect the status bar
+
+The red box at the bottom of the screenshot shows disk cache configuration and monitoring information.
+
+| Status | Meaning |
+|---|---|
+| Disk cache: enabled | Cache configuration is enabled; this does not guarantee disk-backed acquisition is currently active |
+| Path | Configured cache directory |
+| Write (MB/s) | Background data processing write rate; zero when idle, not a measurement of physical SSD write speed |
+| Queue (MB, blks) | Amount of data awaiting background processing and number of queued items |
+| RAM (MB) | Process working set reported by the software |
+| PF/s | Page-fault-related monitoring metric |
+| Disk (GB) | Mapped file size when disk mapping is active |
+| DISK FULL | Insufficient disk space warning |
+
+The status bar uses a yellow warning when the queue exceeds 64 items and a red warning when it exceeds 256. Insufficient disk space also triggers a red warning. If the queue continues to grow, check sustained disk write performance, system load, and acquisition settings.
+
+## Recommendations
+
+- For long recordings, prefer an SSD with sufficient free space and good sustained write performance.
+- Configure capacity to match the task; there is no need to always select the maximum.
+- If writes cannot keep up, reduce the sample rate or the number of enabled channels.
+- Wait for the background queue to finish at the end of acquisition. If write errors, insufficient space, or processing failures occur, check the actual capture results.
+- Cache files are managed by the software, which attempts to clean them up when mappings are released. Do not manually delete active cache files during acquisition or analysis.
+- Save important data to a separate capture file rather than using the temporary cache directory as a long-term archive.

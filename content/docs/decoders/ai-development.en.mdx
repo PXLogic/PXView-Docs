@@ -1,0 +1,39 @@
+---
+title: "AI-Assisted Decoder Development"
+description: "Use the repository's existing guides and skills for verifiable protocol implementations"
+---
+
+AI is an optional development tool, not a prerequisite for using PXView decoders. Developers should review generated code and treat the protocol specification, the source code, and test results as the source of truth.
+
+## Choosing a development path
+
+| Input material | Goal | Repository reference file |
+| --- | --- | --- |
+| Existing Python implementation | Port to C | doc/skill/c-decoder-generator.md |
+| Existing C implementation | Port to Python | doc/skill/python-decoder-generator.md |
+| Protocol specification | C implementation | doc/skill/c-decoder-from-spec.md |
+| Protocol specification | Python implementation | doc/skill/python-decoder-from-spec.md |
+
+These are development guidance files in the source repository, not plugins you can run directly on this website. Give the relevant files and the target protocol material to a coding assistant that is permitted to read the project.
+
+## An example task instruction
+
+```text
+Read the repository AGENTS.md and the matching decoder skill first.
+Organize channels, timing, state machine, and field table from the target specification.
+State the specification source, version, and undetermined behavior; do not guess.
+Follow the current libsigrokdecode.h and comparable decoder implementations.
+Keep existing protocol IDs, annotations, and stacking data compatible.
+Provide independent expected values for valid frames, error frames, and truncated frames.
+Build and test according to the repository rules, and report actual results and unverified items.
+```
+
+## Reviewing generated results
+
+1. Check the specification references and signal definitions, especially active level, sampling edge, bit order, and checksum.
+2. Check C pointers, array bounds, integer widths, resource release, and stop conditions.
+3. Compare against the metadata and protocol output contract, rather than only making display text agree.
+4. Verify with hand-computable test waveforms as well as real capture data.
+5. Do not submit proprietary protocol material, customer capture data, or credentials to an unauthorized external service.
+
+Read [Developing from a Protocol Specification](/en/docs/decoders/from-spec), the [C Decoder Quick Start](/en/docs/decoders/c-decoder), and [Testing and Verification](/en/docs/decoders/testing).

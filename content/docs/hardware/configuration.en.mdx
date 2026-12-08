@@ -1,0 +1,59 @@
+---
+title: Device Configuration and Channels
+description: Advertise hardware capabilities with SR_CONF, GVariant, and channel lists.
+---
+
+## Creating channels
+
+During scan, create logic channels with `sr_channel_new`; the function adds the channel to the device:
+
+```c
+for (int i = 0; i < 8; i++) {
+    char name[16];
+    g_snprintf(name, sizeof(name), "D%d", i);
+    sr_channel_new(sdi, i, SR_CHANNEL_LOGIC, TRUE, name);
+}
+```
+
+The channel index identifies the physical signal; it is not the display position in the UI. Before acquisition, read the `enabled` state of `sdi->channels` and make sure the data bit order matches what the receiver expects.
+
+## Advertising device capabilities
+
+```c
+static const uint32_t scanopts[] = { SR_CONF_CONN };
+static const uint32_t drvopts[] = { SR_CONF_LOGIC_ANALYZER };
+static const uint32_t devopts[] = {
+    SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
+    SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET,
+};
+```
+
+SCAN_OPTIONS are the scan criteria, and DEVICE_OPTIONS describe the device's configuration capabilities. GET, SET, and LIST mean readable, settable, and enumerable respectively. Declared capabilities must match the implementation; the configuration entry points in upstream 0.6.0 check the capability table.
+
+## GVariant data types
+
+| Configuration key | Common type |
+| --- | --- |
+| SR_CONF_SAMPLERATE | uint64, Hz |
+| SR_CONF_LIMIT_SAMPLES | uint64, sample count |
+| SR_CONF_CAPTURE_RATIO | uint64, percent |
+| SR_CONF_CONN | string, connection criteria |
+| SR_CONF_TRIGGER_MATCH | int32 array |
+
+Check libsigrok's configuration definitions and the existing drivers for the exact type of a given key.
+
+```c
+case SR_CONF_SAMPLERATE:
+    *data = g_variant_new_uint64(devc->samplerate);
+    return SR_OK;
+```
+
+`config_set` reads the argument with `g_variant_get_uint64` and checks that the sample rate is in the supported list. `config_list` returns the capability list with `STD_CONFIG_LIST` and the actually supported sample rates with `std_gvar_samplerates`.
+
+Do not declare PXLogic-specific configuration keys that the hardware does not have. For devices where channel count and sample rate constrain each other, return the selectable range dynamically based on the current configuration.
+
+## Where PXView's configuration boundary lies
+
+The driver owns device capabilities and hardware state; PXView's SessionDocument holds the configuration intent of each tab. A driver must not call into the GUI or modify tab state. Provide results to Core through the standard configuration interface.
+
+See `fx2lafw/api.c` for `config_get`/`set`/`list`, and `wch-ch32h417/api.c` for a dynamic sample-rate list.

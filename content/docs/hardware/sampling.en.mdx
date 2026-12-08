@@ -1,0 +1,32 @@
+---
+title: How Hardware Sampling Works
+description: Compute time and data volume from digital levels, the sampling clock, and the sample count.
+---
+
+import { SamplingLesson, PackingLesson } from '@/components/hardware-learning';
+
+## Sampling is not protocol decoding
+
+After a digital input passes through the comparator and threshold decision, the sampling clock records it as 0 or 1. The sample rate is the number of samples taken per second, not the frequency of the signal under test. Two adjacent samples are 1 / fs apart. Recording N samples usually corresponds to a capture window of N / fs; the first and last sample coordinates are (N-1) / fs apart.
+
+<SamplingLesson />
+
+Exercise: at a 10 MHz sample rate, a high level spanning 25 sampling intervals is 2.5 µs wide. A higher sample rate reduces the time quantization interval, but also increases the data volume.
+
+## Synchronous multi-channel sampling
+
+<PackingLesson />
+
+In the fixed 8-channel layout, D0 maps to the least significant bit of the byte and D7 to the most significant bit. 16 channels need two bytes. Firmware and driver must agree on which bits are valid, the bit order, and the channel mapping.
+
+## Calculating capture length
+
+| Configuration | Uncompressed data |
+| --- | --- |
+| 8 channels, 1 MSa/s, 1 s | 1 MB |
+| 16 channels, 20 MSa/s, 1 s | 40 MB |
+| 32 channels, 250 MSa/s, 1 s | 1 GB |
+
+The calculation assumes 1, 2, and 4 bytes per sample respectively and ignores protocol overhead. Channel blocking, compression, and channel trimming change the actual transferred volume.
+
+Practice: run the demo, choose 1 MHz and 10000 samples, and expect a capture window of about 10 ms. Verify it with the time ruler and the sample limit.

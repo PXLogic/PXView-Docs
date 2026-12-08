@@ -1,0 +1,61 @@
+---
+title: Acquisition Lifecycle and Data Formats
+description: Master HEADER, LOGIC, TRIGGER, END, and PXView's extended data layout.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## Data flow lifecycle
+
+<Mermaid chart={"flowchart TD\n A[Open device] --> B[Configure parameters]\n B --> C[Start acquisition]\n C --> D[SR_DF_HEADER]\n D --> E[SR_DF_LOGIC]\n E --> E\n E --> F[Stop or hit the limit]\n F --> G[SR_DF_END]\n G --> B"} />
+
+Use `std_session_send_df_header` to tell the session that data has begun; send `SR_DF_LOGIC` through `sr_session_send`; send `SR_DF_TRIGGER` when a trigger occurs; send `SR_DF_END` when the acquisition finishes. Every successfully started acquisition should have a matching end, and the stop path must avoid ending twice.
+
+## LA_SPLIT_DATA: the standard sample layout
+
+For 8 logic signals, each sample occupies one byte, with bit 0 mapped to D0 and bit 7 to D7. For a fixed 16-channel layout, each sample occupies two bytes.
+
+```text
+Sample 0: [D7 ... D0]
+Sample 1: [D7 ... D0]
+Sample 2: [D7 ... D0]
+```
+
+```c
+struct sr_datafeed_logic logic = {
+    .length = nbytes,
+    .unitsize = 1,
+    .format = LA_SPLIT_DATA,
+    .data = buffer,
+};
+struct sr_datafeed_packet packet = {
+    .type = SR_DF_LOGIC,
+    .payload = &logic,
+};
+sr_session_send(sdi, &packet);
+```
+
+`length` is the total byte count; the sample count is `length / unitsize`. The send buffer must stay valid for the duration of the call. Do not treat a USB packet length as a sample count.
+
+## LA_CROSS_DATA: the PXView extension
+
+Hardware such as PXLogic can transfer channel-blocked data directly. Each `block_bytes` bytes hold a run of consecutive samples for one channel, followed by the next channel, cycling through the hardware blocks.
+
+For example, with two channels and `block_bytes` set to 8:
+
+```text
+[D0: 64 samples][D1: 64 samples]
+[D0: 64 samples][D1: 64 samples] ...
+```
+
+When `block_bytes` is 0, the receiver assumes the historical default of 8; the effective width is a multiple of 8 bytes between 8 and 8192. The total sample count is `length * 8 / number of packed channels`. The driver must agree with Core on the channel mapping and block boundaries, and must not label ordinary per-sample interleaved data as CROSS.
+
+For a newly written general-purpose USB logic analyzer, implement the SPLIT format first; choose CROSS only when the firmware genuinely emits a channel-blocked layout.
+
+## Triggering and stopping
+
+The trigger point corresponds to a position on the sample timeline. For software triggering, follow the demo's use of `sr_session_trigger_get` and `soft_trigger_logic_new`; for hardware triggering, send the data and the trigger notification based on the trigger position actually returned by the firmware.
+
+When stopping, first prevent further data submission, then let in-flight requests and callbacks finish, and finally release the acquisition resources and send END. A repeated capture must reinitialize the counters, trigger state, and buffers.
+
+Source references: the `sr_datafeed_logic` definition in `libsigrok/include/libsigrok/libsigrok.h`, `la_send_data_proc` in `wch-ch32h417/protocol.c`, and the acquisition lifecycle in `demo/api.c`.

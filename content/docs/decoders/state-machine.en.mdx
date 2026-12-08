@@ -1,0 +1,155 @@
+---
+title: Protocol State Machines
+description: From bit sampling to frame boundaries and error recovery.
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { ByteLesson } from '@/components/decoder-learning';
+
+A communication protocol usually consists of several phases: waiting for the frame to start, receiving fields, checking, emitting, and recovering to the wait state.
+
+<Mermaid chart={"flowchart TD\n A[IDLE] -->|Start condition| B[DATA]\n B -->|Keep sampling| B\n B -->|Field complete| C[CHECK]\n C -->|Pass| D[Emit frame]\n C -->|Fail| E[Error annotation]\n D --> A\n E --> A"} />
+
+<ByteLesson />
+
+## Putting the states into code
+
+First decide which event each state waits for. When a bit is received, update the bit count and the accumulated value; emit a byte only after eight bits. When the frame ends, clear this frame's state, but do not clear the instance's output registrations.
+
+For protocols with a checksum, handle checksum failures separately from valid frames. Whether it succeeds or fails, the decoder must be able to find the start condition of the next frame again.
+
+## Exercise
+
+Change the bit order and compare the result for the same input; then consider whether seven received bits should produce a complete byte. Continue to [Serial Bytes in Practice](/en/docs/decoders/serial-byte) to implement this process.
+
+
+## Example: an eight-bit serial protocol with chip select
+
+Define a teaching protocol: CS is active low, DATA is sampled on the CLK rising edge, MSB first. When CS is released, discard any byte with fewer than eight bits and report an error. The three internal channels are CLK=0, DATA=1, CS=2.
+
+| State | Event | Action |
+| --- | --- | --- |
+| IDLE | CS falls | Clear the counter, go to DATA |
+| DATA | CLK rises and CS is low | Read one bit |
+| DATA | Eight bits received | Emit the byte, stay in DATA |
+| DATA | CS rises | Report an error if a partial byte exists, return to IDLE |
+
+## Python implementation
+
+The following is the core `decode` method to put in the Decoder class, assuming `start` has registered `self.out_ann`, with annotation category 0 for Data and 1 for Error.
+
+```python
+def decode(self):
+    clk, data, cs = self.wait({})
+    active = cs == 0
+    count = value = 0
+    ss = 0
+
+    while True:
+        clk, data, cs = self.wait([
+            {2: 'e'},
+            {0: 'r', 2: 'l'},
+        ])
+        if self.matched & 1:
+            if cs and count:
+                self.put(ss, self.samplenum, self.out_ann,
+                         [1, ['Partial byte']])
+            active = cs == 0
+            count = value = 0
+            continue
+
+        if not active:
+            continue
+        if count == 0:
+            ss = self.samplenum
+        value = (value << 1) | data
+        count += 1
+
+        if count == 8:
+            self.put(ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{value:02X}']])
+            count = value = 0
+```
+
+## C implementation
+
+Assume `out_ann` has been registered and is passed to the following helper; it can be called from the description struct's decode callback.
+
+```c
+static void decode_bytes(struct srd_decoder_inst *di, int out_ann)
+{
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK)
+        return;
+
+    int active = c_pin(di, 2) == 0;
+    unsigned count = 0, value = 0;
+    uint64_t ss = 0;
+
+    while (1) {
+        if (c_wait(di, CW_E(2), CW_OR,
+                       CW_R(0), CW_L(2), CW_END) != SRD_OK)
+            return;
+
+        if (di_matched(di) & 1) {
+            int cs = c_pin(di, 2);
+            if (cs && count)
+                c_put(di, ss, di_samplenum(di), out_ann,
+                      1, "Partial byte");
+            active = cs == 0;
+            count = value = 0;
+            continue;
+        }
+
+        if (!active)
+            continue;
+        if (!count)
+            ss = di_samplenum(di);
+        value = (value << 1) | c_pin(di, 1);
+
+        if (++count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", value);
+            c_put(di, ss, di_samplenum(di), out_ann, 0, text);
+            count = value = 0;
+        }
+    }
+}
+```
+
+When several events occur at the same sample point, chip select takes priority, so a clock edge during chip-select release is not mistakenly treated as a valid bit.
+
+## Tracing the state machine by hand
+
+Input sequence 00101010, MSB first:
+
+| Bits received | Accumulated value | Action |
+| --- | --- | --- |
+| 1 | 0x00 | Continue |
+| 2 | 0x00 | Continue |
+| 3 | 0x01 | Continue |
+| 4 | 0x02 | Continue |
+| 5 | 0x05 | Continue |
+| 6 | 0x0A | Continue |
+| 7 | 0x15 | Continue |
+| 8 | 0x2A | Emit and clear |
+
+If CS is released after only the first three bits, the decoder should emit Partial byte, not 0x01 as a valid byte. The next CS falling edge then starts reception again.
+
+## Checksums and recovery
+
+Design the checksum as a separate step. For example, even parity over eight data bits requires the count of 1s in the data plus the parity bit to be even. Python can use `bin(value).count('1')`, and C can XOR the bits one by one:
+
+```python
+valid = (bin(value).count('1') + parity_bit) % 2 == 0
+```
+
+```c
+unsigned parity = 0;
+for (unsigned i = 0; i < 8; ++i)
+    parity ^= (value >> i) & 1u;
+int valid = parity == parity_bit;
+```
+
+Only decide after the complete data and parity bit have been received. An invalid frame should produce its own annotation and return to a state from which the next frame can be recognized.
+
+Continue with the complete Python/C code in [SPI Decoding in Practice](/en/docs/decoders/spi-lab) to see how this state machine extends to four clock modes and two bit orders.

@@ -1,0 +1,34 @@
+---
+title: "Complete Decoder Examples"
+description: "Understand the full Python and C structure from a minimal pulse-width measurement example"
+---
+
+The teaching protocol `pulse_demo` implemented below measures how many samples a high level lasts between a rising edge and a falling edge. It is not an existing product protocol, nor does it replace the PWM decoder.
+
+## Python version
+
+Read [Python Decoder Development](/en/docs/decoders/python-decoder), or download the [complete Python module](/pulse_demo_python.zip).
+
+## C version
+
+For the complete native C implementation, a step-by-step explanation, building, and testing, see the [C Decoder Quick Start](/en/docs/decoders/c-decoder). You can also download the [C source](/pulse_demo_c.c) and the [test script](/pulse_demo_test.py) directly.
+
+## Protocol case studies
+
+| Protocol | Tutorial | Complete Python module |
+| --- | --- | --- |
+| UART | [UART in Practice](/en/docs/decoders/uart-lab) | [ZIP](/uart_lesson.zip) |
+| SPI | [SPI in Practice](/en/docs/decoders/spi-lab) | [ZIP](/spi_lesson.zip) |
+| I²C | [I²C in Practice](/en/docs/decoders/i2c-lab) | [ZIP](/i2c_lesson.zip) |
+
+[Test generator script](/protocol_lesson_test.py) · [Run the tests](/en/docs/decoders/protocol-tests)
+
+Native C teaching sources: [UART](/uart_lesson_c.c) · [SPI](/spi_lesson_c.c) · [I²C](/i2c_lesson_c.c).
+
+## Two-layer protocol stacking
+
+[Complete tutorial](/en/docs/decoders/stacking) · [Python two-layer module](/stack_lesson_python.zip) · [C lower-layer source](/stack_byte_c.c) · [C upper-layer source](/stack_word_c.c) · [Test script](/stack_lesson_test.py)
+
+## Implementing a framed protocol with a checksum from a specification
+
+[Complete development tutorial](/en/docs/decoders/from-spec) · [Python module](/spec_lesson_python.zip) · [C source](/spec_lesson_c.c) · [Test script](/spec_lesson_test.py)

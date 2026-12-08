@@ -1,0 +1,44 @@
+---
+title: Sipeed SLogic Driver in Practice
+description: Implement dynamic capability enumeration from a real channel and rate table.
+---
+
+## 1. Read the model table
+
+The source lives in `libsigrok/src/hardware/sipeed-slogic-analyzer`. The `slogic_model` in `protocol.h` gathers the model, PID, input endpoint, maximum bandwidth, channel table, sample-rate table, and remote operating callbacks into a single struct.
+
+That lets several models share one driver framework instead of duplicating the whole driver.
+
+## 2. Compute the currently allowed sample rate
+
+The SLogic Combo 8 channel table in `api.c` is 2, 4, 8, with corresponding limits of 160, 80, and 40 MHz. The SLogic 16U3 distinguishes Windows from other platforms:
+
+| Channels | Windows | Other platforms |
+| --- | --- | --- |
+| 4 | 400 MHz | 800 MHz |
+| 8 | 200 MHz | 400 MHz |
+| 16 | 100 MHz | 200 MHz |
+
+These are the limit tables in the source, not measured throughput. After switching the channel configuration, filter out values above the current limit from the full sample-rate table so that `config_list` and `config_set` stay consistent.
+
+## 3. Implement the filtering yourself
+
+```python
+rates = [5, 8, 10, 16, 20, 25, 32, 40, 50, 80, 100, 160, 200, 400, 800]
+limit = 200
+print([r for r in rates if r <= limit])
+```
+
+The last value printed should be 200. Change `limit` to 100 and watch the list shrink. A real driver also has to validate the previously selected sample rate after the channel count changes.
+
+## 4. Acquisition and the event thread
+
+The `dev_context` in `protocol.h` holds the current sample rate, sample limit, expected bandwidth, libusb event thread, transfer slots, and a `GAsyncQueue` for each device. `NUM_MAX_TRANSFERS` is 16.
+
+Start from the registry in `api.c`, follow `sipeed_slogic_acquisition_start` and `stop`, then trace the data submission callback. The driver's job is to convert the device's raw format into unified logic samples, not to update the GUI directly.
+
+## 5. Hands-on with real hardware
+
+Connect an SLogic, cycle through the channel modes, and record the selectable sample-rate ceiling in each; capture the same test signal in different modes. Verify that the still-enabled physical channels are not misaligned by the packing mode change, and test repeated start/stop.
+
+Compare with [CH32H417 in Practice](/en/docs/hardware/ch32-lab): both use dynamic configuration, but the former organizes capabilities by model and channel table, while the latter also selects the sample-rate table from the USB link speed.

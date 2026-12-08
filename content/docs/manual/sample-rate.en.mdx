@@ -1,0 +1,22 @@
+---
+title: Sample Rate and Capture Duration
+description: Choose appropriate acquisition parameters.
+---
+
+## Sample rate
+
+The sample rate specifies how many samples are recorded per second. A higher sample rate generally makes it easier to observe short pulses, but increases the amount of data required.
+
+![Sample rate settings](/manual/ug25/p31-01.png)
+
+## Capture duration
+
+Capture duration determines how long the recording lasts. Capture duration, sample rate, and channel count together determine the data volume.
+
+![Capture duration settings](/manual/ug25/p30-01.png)
+
+For ideal uncompressed digital sampling, assuming one bit per sample per channel, estimate the capture duration as follows:
+
+Capture duration = available storage in bits ÷ channel count ÷ sample rate
+
+Actual data formats, compression, hardware buffers, computer memory, and disk performance all affect the result. Use the configurations available in the interface.

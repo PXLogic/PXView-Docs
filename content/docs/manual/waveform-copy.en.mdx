@@ -1,0 +1,110 @@
+---
+title: Copy Waveform Data from the Context Menu
+description: Copy logic timing and decoded protocol results as text, using cursors to select a time range.
+---
+
+The waveform copy feature converts the current waveform or protocol decoding results into text and writes it to the system clipboard. Paste it directly into a text editor, technical report, chat window, or AI analysis tool without exporting a file first.
+
+## Access the feature
+
+In a Logic view or an MSO view containing logic waveforms, right-click a digital waveform or protocol decoding track after acquisition finishes or after opening existing data.
+
+![Waveform copy menu on a protocol decoding track](/screenshots/waveform-copy/context-menu.png)
+
+*Right-click an I²C decoding track to copy waveform data for that decoder, its decoder group, or all channels.*
+
+Select the desired copy action, then press Ctrl+V in the destination application. The menu presents actions appropriate to the track you right-clicked.
+
+## Choose what to copy
+
+| Menu item | When available | Content copied |
+|---|---|---|
+| Copy waveform data for this channel | Right-click an enabled logic channel | Timing data for the current channel |
+| Copy waveform data for this decoder | Right-click a decoding track | Visible protocol annotations for the current decoder |
+| Copy waveform data for this decoder group | Click a logic channel bound to a decoder, or a decoding track | Visible protocol annotations for the corresponding decoder stack |
+| Copy waveform data for all channels | Logic waveform context menu | All enabled logic channels and decoding track annotations |
+
+Copying a decoder group produces protocol annotation text, not the raw waveforms of the bound input channels. If a logic channel is bound to multiple decoders, the current implementation selects the first matching decoder group. To specify a decoder, right-click its corresponding decoding track directly.
+
+## Determine the copied time range
+
+The copied range depends on the right-click position, cursors, and current waveform view.
+
+| Cursor positions | Start | End |
+|---|---|---|
+| No cursors | Left edge of view | Right edge of view |
+| Cursors on both sides of click | Nearest cursor on the left | Nearest cursor on the right |
+| Cursor only on the left | Nearest cursor on the left | Right edge of view |
+| Cursor only on the right | Left edge of view | Nearest cursor on the right |
+
+For example, place one cursor at the start of an I²C transaction and another at the end. Right-click the decoding track between them to copy annotations for that transaction.
+
+<svg viewBox="0 0 600 155" role="img" aria-label="Right-click position and surrounding cursors determine the copy range" style={{width:'100%',height:'auto'}}>
+  <rect x="125" y="30" width="350" height="84" rx="5" fill="#3b82f6" opacity=".12"/>
+  <path d="M25 85 H75 V50 H125 V85 H185 V50 H245 V85 H305 V50 H365 V85 H425 V50 H475 V85 H575" stroke="currentColor" strokeWidth="2" fill="none"/>
+  <path d="M125 25 V120 M475 25 V120" stroke="#3b82f6" strokeWidth="2" strokeDasharray="5 3"/>
+  <path d="M300 25 V113" stroke="#f59e0b" strokeDasharray="4 3" strokeWidth="2"/>
+  <circle cx="300" cy="100" r="4" fill="#f59e0b"/>
+  <g fontSize="13" fill="currentColor" textAnchor="middle"><text x="125" y="18">Left cursor</text><text x="300" y="18">Right-click</text><text x="475" y="18">Right cursor</text><text x="300" y="142">Copied range</text></g>
+  <path d="M125 125 H475 M125 120 V130 M475 120 V130" stroke="#3b82f6" fill="none"/>
+</svg>
+
+With multiple cursors, the nearest ones on either side of the click position define the range; their numbers need not be consecutive. Zooming and panning adjust any boundary that is not constrained by a cursor.
+
+## Logic waveform text format
+
+Copying a single channel produces a Timing Analysis header, including the channel name, sample rate, and the start time and duration of each continuous logic level.
+
+Example format (the Chinese interface may display logic-level labels in Chinese):
+
+```text
+[Timing Analysis]
+Signal: D0
+Sample Rate: 1000000 Hz
+Format: [Time(s)] [Level] [Duration(s)]
+0.303000, High, 0.000025
+0.303025, Low, 0.000025
+0.303050, High, 0.000025
+```
+
+Each row represents a continuous high or low level, not an individual sample. Times are in seconds relative to the start of the capture and are not reset at the beginning of the copied range. Output retains six decimal places, so sub-microsecond timing may be rounded; use raw data export or the sample API when higher precision is needed.
+
+When copying all channels, the timing section includes a Channel field. Data is grouped by channel, not globally sorted by time.
+
+```text
+[Timing Analysis]
+Sample Rate: 1000000 Hz
+Format: [Time(s)] [Channel] [Level] [Duration(s)]
+0.303000, D0, High, 0.000025
+0.303025, D0, Low, 0.000025
+0.303000, D1, Low, 0.000050
+```
+
+## Protocol decoding text format
+
+Decoder copy output uses a Logic Analyzer Export header, including the protocol name, decoder label (if present), sample rate, and annotation start timestamps.
+
+```text
+[Logic Analyzer Export]
+Protocol: I2C
+Sample Rate: 1000000 Hz
+Format: [Timestamp(s)] [Data]
+0.303100, Data write: 90
+0.303450, ACK
+0.303500, Data write: 10
+```
+
+These values illustrate the text structure. Actual content comes from current decoding results. PXView iterates through visible annotation rows and selects the longest text representation for each annotation to improve readability. This is not raw protocol binary data and does not guarantee chronological ordering across all annotation rows.
+
+## Use cases
+
+- Quickly copy decoded addresses, data, ACKs, and other information for a transaction.
+- Paste high- and low-level durations from a single channel into a text editor for timing comparison.
+- Copy all channels to provide raw timing and protocol annotations together to an analysis tool.
+- Attach waveform text for a specific time range to an issue report.
+
+For waveforms with many edges, narrow the visible range or use cursors to limit the copied interval and reduce clipboard text size.
+
+## How this differs from file export
+
+Context-menu copy is useful for quickly sharing a portion of a waveform or decoded information. To preserve a complete capture, batch-process raw samples, or export formal protocol tables, use [File Import and Export](/en/docs/manual/files-export).

@@ -1,0 +1,22 @@
+---
+title: Buffer and Stream Capture
+description: Understand finite capture, continuous streaming, hardware buffers, and host bandwidth.
+---
+
+import { CaptureLesson } from '@/components/hardware-learning';
+
+<CaptureLesson />
+
+## Buffer
+
+A finite capture has a definite sample limit. The device may write data into hardware RAM first and then upload it to the host, or it may stream while capturing and finish once the limit is reached. The actual mechanism depends on the hardware.
+
+## Stream
+
+Data flows continuously to the host during the capture, so long-term throughput must cover the rate at which sample data is produced. PXView manages the capture and display window in Core, and the driver should deliver data according to the acquisition mode and limits it declares.
+
+## Comparing them yourself
+
+Run Buffer and then Stream on the demo. Buffer uses a finite sample setting and waits for completion; Stream keeps updating after start, so observe it for a while and then stop it deliberately. Record whether END arrives normally and whether a repeated start begins counting from zero again.
+
+Developers can look at the Buffer Mode and Stream Mode strings for `SR_CONF_OPERATION_MODE` in `demo/api.c`, and at the actual mode implementation in the pxlogic driver. Do not impose one device's proprietary mode on every upstream device.

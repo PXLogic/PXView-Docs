@@ -1,0 +1,146 @@
+---
+title: Glitch Filtering
+description: Explore the glitch filter dialog, set pulse-width thresholds, and process captured signals.
+---
+
+import { PulseWidthDemo, PulseTimeCalculator } from '@/components/pulse-width-demo';
+
+Glitch filtering removes abnormally short pulses from captured logic signals. For example, when UART, I2C, or SPI signals are affected by interference, suitable filtering parameters can reduce the impact of short pulses on protocol analysis.
+
+## Open the glitch filter
+
+After capturing logic signals, open the glitch filter dialog in one of three ways.
+
+### Method 1: Left-click
+
+Find the logic channel you want to filter on the left of the waveform. Left-click the color marker next to the channel name to open that channel's glitch filter directly.
+
+![Left-click the color marker beside a channel](/screenshots/glitch-filter/channel-entry.png)
+
+*Left-click the channel color marker to open the glitch filter.*
+
+### Method 2: Right-click
+
+Right-click the target channel's name or color area on the left of the waveform, then choose Filter Glitches... from the context menu.
+
+![Right-click a channel to open its filter menu](/screenshots/glitch-filter/context-menu.png)
+
+*Right-click the channel name area and select Filter Glitches.*
+
+### Method 3: Press F
+
+When the target logic channel is in the current interaction context, its header receives keyboard events, and no other dialog is open, press F to open the glitch filter.
+
+Note: Right-clicking the arrow area (LABEL) on the right side of the channel opens the row-height menu rather than the filter menu. The color area of a decoder channel opens decoder settings, not the logic-channel glitch filter.
+
+The filter context menu also provides signal inversion, clear filter, and change color actions.
+
+## The filter dialog
+
+The following example uses channel 6 and explains the controls from top to bottom.
+
+![Glitch filter settings](/screenshots/glitch-filter/settings.png)
+
+### Pulse-width distribution
+
+The horizontal axis represents pulse width in sample cycles; the bar height represents the frequency of each width.
+
+- **Orange Recommended line:** A suggested threshold calculated from gaps in the pulse-width distribution.
+- **Blue Current line:** The currently selected filter threshold, 321 cycles in this example.
+- **Red region:** The range of widths covered by the current threshold. Pulses must also satisfy the selected filter type to be removed.
+
+The recommended line is a guide, not proof that all pulses in the range are noise.
+
+### Pulses to remove and remaining valid pulses
+
+The preview statistics update when you adjust the threshold or filter type.
+
+| Display | Example | Meaning |
+|---|---:|---|
+| To be removed | 169 | Number of pulses matching the current preview conditions |
+| Remaining valid pulses | 96 | Total counted pulses minus removal candidates |
+
+Here, valid does not mean the software has verified that those pulses conform to the communication protocol. By default, statistics are based on the pulse list from the first 100,000 samples of each channel. Actual processing uses a stateful filtering algorithm, so final results may differ from the preview counts.
+
+### Type
+
+| Type | Pulses processed |
+|---|---|
+| Both | Short opposite-level pulses on both high and low baselines |
+| High | Low-level glitches within a high-level baseline |
+| Low | High-level glitches within a low-level baseline |
+
+High and Low refer to the baseline level, not the level of the pulse to remove.
+
+### Threshold
+
+Drag the slider to set the filter threshold. The current value in the example is 321 cycles. Pulses that satisfy the direction condition and have widths less than or equal to the threshold may be removed.
+
+Larger thresholds are more likely to affect legitimate communication pulses. Start with a small value rather than copying the example directly.
+
+### Upper limit
+
+The example upper limit is 500 cyc. This option controls the pulse-width range included in the histogram and the maximum value of the threshold slider.
+
+- Configurable range: 10–500 cycles.
+- Initial value: 30 cycles.
+- Pulses wider than the upper limit are excluded from the histogram, but remain part of the captured data.
+
+Changing the upper limit recalculates the histogram and suggested threshold.
+
+### Automatically apply filtering after capture
+
+When enabled, the configured filter parameters are reapplied after subsequent acquisitions. When debugging for the first time, verify the effect manually before enabling this option.
+
+### Show filter indicators
+
+Controls the visibility of the red filter overlay on the waveform. Hiding the overlay does not disable filtering that has already been applied.
+
+### Action buttons
+
+| Button | Purpose |
+|---|---|
+| Apply to this channel | Update the current channel's filter configuration, preserving other channels' configurations |
+| Apply to all logic channels | Replace the filter configuration of all logic channels with the current parameters |
+| Cancel | Close the dialog without undoing filters already applied |
+| Close button in the top-right corner | Close the dialog |
+
+## Understand the filtering effect
+
+PXView uses the current baseline level, pulse duration, and filter type to determine whether a short deviation should be restored to the baseline.
+
+<PulseWidthDemo />
+
+## Convert cycles to time
+
+One cycle corresponds to one sample period, not a communication protocol's clock period.
+
+Pulse duration = pulse width (cycles) ÷ sample rate (Hz).
+
+For example, at 100 MHz, 321 cycles correspond to 3.21 μs. This is a conversion example, not the actual sample rate in the screenshot.
+
+<PulseTimeCalculator />
+
+## Practical workflow
+
+1. Open the filter dialog for the target channel.
+2. Inspect the pulse-width distribution and identify possible short glitches.
+3. Select an appropriate filter type and start with a small threshold.
+4. Inspect the estimated removal count and waveform indicators.
+5. Apply the filter to this channel first, then inspect the waveform and decoding results.
+6. After confirming the effect, decide whether to apply it to other channels or enable automatic filtering.
+
+Filtering modifies the sample data currently used for analysis, rather than merely hiding parts of the waveform. Existing protocol decoding tasks are paused during processing and restarted afterward. If signal inversion is also enabled, PXView inverts the signal before applying the glitch filter.
+
+## Undo and restore
+
+Use `Ctrl+Z` to undo the most recent filter application and restore the previous configuration. Clearing glitch filters removes their effects from all channels but preserves signal inversion.
+
+Closing the dialog or hiding filter indicators does not undo filtering. Applying or restoring filters on large captures is processed in the background; wait for the task to finish before checking the results.
+
+## Important considerations
+
+- Suggested thresholds do not guarantee that a pulse is noise. Consider the protocol and normal pulse widths.
+- Save the original capture before important tests.
+- If processing fails or an out-of-memory warning appears, check the waveform state and reopen the original capture if necessary.
+- Software filtering is not a substitute for investigating circuit interference, grounding, or signal integrity issues.

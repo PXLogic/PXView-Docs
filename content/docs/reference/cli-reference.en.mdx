@@ -1,0 +1,202 @@
+---
+title: Complete CLI Command Reference
+description: Command-line options and all subcommands
+---
+
+CLI commands are provided by pxview-automation. Start PXView's MCP service before running commands. Global options must come before the subcommand.
+
+## Global options
+
+| Option | Description |
+|---|---|
+| `-h, --help` | show this help message and exit |
+| `--host` | MCP server host (default: 127.0.0.1) |
+| `--port` | MCP server port (default: 10110) |
+| `--timeout` | HTTP timeout in seconds |
+| `--json` | Output raw JSON (for scripting) |
+| `--auto-start` | Auto-start PXView --headless if server is not reachable |
+| `--exe` | Path to PXView executable (for --auto-start) |
+
+## Common commands
+
+Query the device ID first; the 1 below is only an example, so replace it with the actual ID returned by the listing.
+
+```powershell
+pxview-cli list-devices
+pxview-cli capture --device 1 --channels 0,1 --rate 1M --time 1s
+pxview-cli status
+pxview-cli export --format csv --dir ./output --digital-channels 0,1
+pxview-cli dump-schema --out mcp-schema.json
+```
+
+Configure the trigger in advance through MCP `configure_trigger`; the current CLI's legacy `--trigger` argument reports a configuration error instead of taking effect silently. The capture and export commands should connect to the same running service.
+
+## list-devices
+
+```text
+usage: pxview-cli list-devices [-h]
+```
+
+## scan
+
+```text
+usage: pxview-cli scan [-h]
+```
+
+## channels
+
+```text
+usage: pxview-cli channels [-h]
+```
+
+## capture
+
+```text
+usage: pxview-cli capture [-h] --device DEVICE [--channels CHANNELS]
+                          [--analog-channels ANALOG_CHANNELS] [--rate RATE]
+                          [--time TIME] [--samples SAMPLES]
+                          [--threshold THRESHOLD] [--trigger TRIGGER]
+                          [--no-wait]
+```
+
+| Parameter | Description |
+|---|---|
+| `--device` | Device ID (required) |
+| `--channels` | Digital channels (e.g. 0,1,2-4) |
+| `--analog-channels` | Analog channels |
+| `--rate` | Sample rate in Hz (e.g. 1M, 100K) |
+| `--time` | Capture duration (e.g. 1s, 500ms) |
+| `--samples` | Sample count |
+| `--threshold` | Threshold voltage |
+| `--trigger` | Trigger spec: channel:type (e.g. 0:rising) |
+| `--no-wait` | Don't wait for completion |
+
+## decode
+
+```text
+usage: pxview-cli decode [-h] --protocol PROTOCOL [--device DEVICE]
+                         [--channel-map CHANNEL_MAP] [--option OPTION]
+```
+
+| Parameter | Description |
+|---|---|
+| `--protocol` | Decoder name (e.g. i2c, spi, uart) (required) |
+| `--device` | Device ID (for headless mode) |
+| `--channel-map` | Channel mapping: name=index (e.g. --channel-map scl=0 --channel-map sda=1) |
+| `--option` | Decoder option: key=value (e.g. --option baudrate=115200) |
+
+## results
+
+```text
+usage: pxview-cli results [-h] --analyzer-id ANALYZER_ID [--max MAX]
+```
+
+| Parameter | Description |
+|---|---|
+| `--analyzer-id` | Analyzer instance ID (required) |
+| `--max` | Max annotations |
+
+## export
+
+```text
+usage: pxview-cli export [-h] [--format {csv,binary,vcd,hex,bits}] --dir DIR
+                         [--digital-channels DIGITAL_CHANNELS]
+                         [--analog-channels ANALOG_CHANNELS]
+```
+
+| Parameter | Description |
+|---|---|
+| `--format` |  |
+| `--dir` | Output directory (required) |
+| `--digital-channels` | Digital channels to export |
+| `--analog-channels` | Analog channels to export |
+
+## export-table
+
+```text
+usage: pxview-cli export-table [-h] [--analyzer-id ANALYZER_ID] --out OUT
+```
+
+| Parameter | Description |
+|---|---|
+| `--analyzer-id` | Specific analyzer (default: all) |
+| `--out` | Output CSV file path (required) |
+
+## samples
+
+```text
+usage: pxview-cli samples [-h] --channel CHANNEL [--start START]
+                          [--count COUNT] [--type {logic,analog,dso}]
+                          [--format {hex,bin,dec}]
+```
+
+| Parameter | Description |
+|---|---|
+| `--channel` | Channel index (required) |
+| `--start` | Start sample index |
+| `--count` | Number of samples |
+| `--type` | Sample type |
+| `--format` | Output format |
+
+## status
+
+```text
+usage: pxview-cli status [-h]
+```
+
+## save
+
+```text
+usage: pxview-cli save [-h] --out OUT
+```
+
+| Parameter | Description |
+|---|---|
+| `--out` | Output .pxc file path (required) |
+
+## load
+
+```text
+usage: pxview-cli load [-h] --file FILE
+```
+
+| Parameter | Description |
+|---|---|
+| `--file` | Input .pxc file path (required) |
+
+## run
+
+```text
+usage: pxview-cli run [-h] --device DEVICE [--channels CHANNELS] [--rate RATE]
+                      [--time TIME] [--samples SAMPLES] [--protocol PROTOCOL]
+                      [--channel-map CHANNEL_MAP] [--option OPTION]
+                      [--export EXPORT]
+```
+
+| Parameter | Description |
+|---|---|
+| `--device` | Device ID (required) |
+| `--channels` | Digital channels |
+| `--rate` | Sample rate |
+| `--time` | Capture duration |
+| `--samples` | Sample count |
+| `--protocol` | Decoder protocol |
+| `--channel-map` | Channel mapping: name=index |
+| `--option` | Decoder option: key=value |
+| `--export` | Export spec: format:path (e.g. csv:./output) |
+
+## list-decoders
+
+```text
+usage: pxview-cli list-decoders [-h]
+```
+
+## dump-schema
+
+```text
+usage: pxview-cli dump-schema [-h] [--out OUT]
+```
+
+| Parameter | Description |
+|---|---|
+| `--out` | Output JSON file |

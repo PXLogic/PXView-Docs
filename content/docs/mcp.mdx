@@ -26,15 +26,229 @@ MCP 面板提供打开网页聊天界面、连接 AI 工具、重启服务及系
 
 ### Claude Code
 
+Claude Code 可直接连接 PXView 的 Streamable HTTP MCP 服务，不需要额外的 Node.js MCP 转发程序。
+
+#### 1. 安装并登录
+
+按照 [Claude Code 官方安装指南](https://code.claude.com/docs/en/setup) 安装客户端。例如，Windows 可以使用 WinGet：
+
 ```powershell
-claude mcp add --transport http pxview http://127.0.0.1:10110
+winget install Anthropic.ClaudeCode
 ```
+
+安装完成后重新打开终端，检查版本并启动 Claude Code：
+
+```bash
+claude --version
+claude
+```
+
+首次启动时按照提示完成账户登录。如果已经进入交互界面，可输入 `/exit` 返回终端。以下 MCP 管理命令应在终端中执行，而非作为聊天消息发送。
+
+#### 2. 添加 PXView MCP 服务
+
+启动 PXView，打开 MCP 面板确认服务地址。进入希望使用 PXView 的工作目录，再执行以下命令（任选一种范围）：
+
+```bash
+claude mcp add --transport http --scope user pxview http://127.0.0.1:10110/mcp
+```
+
+`--transport http` 表示 Streamable HTTP；`pxview` 是服务器名称。默认端口是 10110，若已修改端口，请使用实际地址。PXView 本地服务不需要 Claude API Key。
+
+| 配置范围 | 使用场景 | 保存位置 |
+| --- | --- | --- |
+| user | 当前账户下的所有项目 | `~/.claude.json` |
+| local（默认） | 仅当前项目、个人使用 | `~/.claude.json` 中的项目配置 |
+| project | 团队共享项目配置 | 项目根目录 `.mcp.json` |
+
+如果只希望当前项目使用，可以改用 `--scope local`；若需要随项目共享，改为 `--scope project`。不必在多个范围重复添加同一个服务器。
+
+#### 3. 使用项目配置文件（可选）
+
+如果希望用配置文件而非命令添加，在项目根目录创建或编辑 `.mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "pxview": {
+      "type": "http",
+      "url": "http://127.0.0.1:10110/mcp"
+    }
+  }
+}
+```
+
+已有文件时，将 pxview 条目合并到 mcpServers 中，保留其他服务器。启动 Claude Code 后审核项目 MCP 配置并确认信任。此方式等价于项目范围配置，不必再重复执行 add。
+
+#### 4. 验证连接并调用工具
+
+在终端查询服务器：
+
+```bash
+claude mcp list
+claude mcp get pxview
+```
+
+确认 URL 正确，状态为 Connected。随后执行 `claude`，在交互界面输入：
+
+```text
+/mcp
+```
+
+选择 pxview 查看连接状态与工具列表。当前 PXView 服务提供 45 个工具，数量可能随软件版本变化。
+
+发送以下提示词进行只读测试：
+
+> 请调用 PXView 的 get_devices 工具，列出设备名称和 ID，不要启动采集、连接设备或修改任何配置。
+
+如果出现权限确认，只批准本次设备查询。核对实际 MCP 工具返回内容与 PXView 中的设备列表，而不是仅凭 Claude 的回答判断连接成功。
+
+#### 5. 管理与故障排查
+
+| 情况 | 处理方式 |
+| --- | --- |
+| 找不到 pxview | 检查当前工作目录与配置范围，使用 claude mcp list |
+| Failed to connect | 确认 PXView 正在运行、端口正确，检查 /mcp 中的状态 |
+| Pending approval | 在 Claude Code 中审核并批准可信的项目配置 |
+| 未调用工具 | 明确要求调用 get_devices，查看 /mcp 中的工具是否可用 |
+| 更换端口或删除配置 | 移除原范围的配置，再使用新地址添加 |
+
+如需移除上述 user 范围配置：
+
+```bash
+claude mcp remove pxview --scope user
+```
+
+移除 MCP 配置不会关闭 PXView 或停止正在进行的采集。更多信息见 [Claude Code MCP 官方文档](https://code.claude.com/docs/en/mcp)。
 
 ### Codex
 
-```powershell
-codex mcp add --url http://127.0.0.1:10110 pxview
+Codex CLI 和 IDE 扩展支持 Streamable HTTP MCP，可以直接连接 PXView。以下以本地 Codex CLI 为例。
+
+#### 1. 安装并登录
+
+安装 Node.js 后，可通过 npm 安装官方 Codex CLI：
+
+```bash
+npm install -g @openai/codex
 ```
+
+也可以使用 [Codex CLI 官方指南](https://developers.openai.com/codex/cli) 中提供的其他安装方式。重新打开终端并执行：
+
+```bash
+codex --version
+codex
+```
+
+首次启动时按照客户端提示完成登录或配置可用的 API 凭据。完成后退出交互界面，回到终端执行 MCP 管理命令。
+
+#### 2. 添加 PXView MCP 服务
+
+确保 PXView 已启动且 MCP 面板显示服务正在运行。在终端执行：
+
+```bash
+codex mcp add pxview --url http://127.0.0.1:10110/mcp
+```
+
+Codex 会写入用户 MCP 配置。服务器名称为 pxview，URL 指向本机 PXView，不需要为 PXView 填写 OpenAI API Key。Codex 的模型登录与 PXView 的 MCP 连接是独立的。
+
+#### 3. 使用 config.toml（可选）
+
+如果希望直接维护配置文件，编辑 `~/.codex/config.toml`（设置 CODEX_HOME 时使用其目录下的 config.toml）。添加以下 TOML 表：
+
+```toml
+[mcp_servers.pxview]
+url = "http://127.0.0.1:10110/mcp"
+startup_timeout_sec = 20
+tool_timeout_sec = 60
+```
+
+保留原文件中其他模型、权限和 MCP 服务器配置。若已经存在同名表，只编辑该表，不要重复定义。这里 startup_timeout_sec 是启动连接等待时间，tool_timeout_sec 是单次工具调用等待时间。长时间采集应使用 PXView 的状态查询工具，不要盲目提高超时。
+
+#### 4. 验证连接并调用工具
+
+在终端执行：
+
+```bash
+codex mcp list
+codex mcp get pxview
+```
+
+确认 pxview 已启用且 URL 正确。配置列表不等于连接已成功；重新启动 Codex，在交互界面输入：
+
+```text
+/mcp
+```
+
+检查 pxview 的工具是否已加载。发送以下提示词：
+
+> 请使用 PXView 的 get_devices 工具列出可用设备及 ID，不要启动采集、连接设备或修改配置。
+
+如果客户端要求批准工具调用，只批准此次只读查询，并核对实际返回数据。使用本机 IDE 扩展时可复用用户级 MCP 配置，修改后重新加载客户端或启动新的会话。
+
+#### 5. 管理与故障排查
+
+| 情况 | 处理方式 |
+| --- | --- |
+| 命令不识别 | 检查 codex --version 和 codex mcp --help |
+| 配置未生效 | 检查 config.toml、CODEX_HOME 和同名表是否重复 |
+| MCP 启动失败 | 检查 PXView 服务地址及运行状态，必要时重新启动 Codex |
+| 工具调用超时 | 查询 PXView 采集状态，区分连接超时和工具执行超时 |
+| 使用 WSL 或远程环境 | 127.0.0.1 指向客户端所在环境，应确认能否访问 PXView 主机 |
+
+删除配置：
+
+```bash
+codex mcp remove pxview
+```
+
+这只删除 Codex 中的连接配置，不会停止硬件采集。更多选项见 [Codex MCP 官方文档](https://developers.openai.com/codex/mcp)。
+
+### DeepSeek Harness（DSH）
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 通过内置的 `@deepseek-ai/dsh-mcp-client` 接入 PXView。DSH 是 AI 客户端，PXView 是 MCP 工具服务，不是模型供应商。
+
+1. 启动 PXView，确认 MCP 服务正在运行。执行 `dsh --version` 检查 DSH 是否安装；桌面版可使用应用提供的命令行工具。
+2. 下载 [pxview-dsh.cordis.yml](/pxview-dsh.cordis.yml)，或将以下配置保存为同名文件。
+
+```yaml
+- insert:
+    - id: mcp-pxview
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pxview
+        transport: streamable-http
+        url: http://127.0.0.1:10110/mcp
+```
+
+3. 在文件所在目录打开终端，启动 DSH Web：
+
+```bash
+dsh web --patch ./pxview-dsh.cordis.yml
+```
+
+若默认端口已被占用，退出已有 Web 实例，或使用 `--port 3081` 指定其他端口。选择已配置的模型，打开新对话并发送：
+
+> 请调用 mcp__pxview__get_devices 列出可用设备及 ID，不要开始采集或修改配置。
+
+确认工具调用卡片实际返回设备信息。DSH 将 PXView 工具注册为 `mcp__pxview__<工具名>`。
+
+4. 若需要每次启动自动连接，将上面的 insert 条目合并到对应配置文件：
+
+| 客户端 | 配置文件 |
+| --- | --- |
+| DSH Web | `~/.dsh/profiles/web/cordis.patch.yml` |
+| DSH Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` |
+
+Windows 的 ~ 指用户主目录；设置 DSH_HOME 时以实际目录为准。如果文件只有空列表 `[]`，应替换它；否则合并条目，不要覆盖其他配置或重复插入同名服务器。保存后重启客户端。DSH 自带匹配版本的 MCP 客户端时，无需另外安装旧版插件。
+
+检查合并后的 Web 配置：
+
+```bash
+dsh --profile web --patch ./pxview-dsh.cordis.yml --dump-config
+```
+
+确认包含 mcp-pxview；永久配置时省略 --patch。配置检查不等于连接成功，应以实际工具调用为准。不要公开完整配置输出。更多选项见 [官方 MCP 客户端文档](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/mcp/mcp-client)。
 
 ### 其他客户端
 

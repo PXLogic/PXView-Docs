@@ -1,0 +1,383 @@
+---
+title: MCP Integration
+description: Connect AI clients to PXView to control devices, capture signals, and analyze protocols in natural language.
+---
+
+## What is MCP?
+
+MCP (Model Context Protocol) allows compatible AI clients to invoke PXView tools, such as device queries, acquisition configuration, protocol decoding, and data export. PXView provides device control and analysis capabilities; the AI client interprets your requirements and selects tools.
+
+## Start the MCP service
+
+Launch PXView and click MCP in the toolbar on the right to inspect the service status and connection commands. You can also use a supported headless operating mode.
+
+| Item | Default |
+|---|---|
+| Server URL | `http://127.0.0.1:10110` |
+| MCP endpoint | `/` or `/mcp` |
+| Protocol version | 2025-03-26 |
+| Transport | Streamable HTTP |
+
+The MCP panel provides actions for opening the web chat interface, connecting AI tools, restarting the service, and accessing the system prompt. If the port changes, use the actual address shown in the panel.
+
+## Connect an AI client
+
+Run these commands in a terminal with the corresponding client installed.
+
+### Claude Code
+
+Claude Code connects directly to the PXView Streamable HTTP MCP service without a separate Node.js MCP bridge.
+
+#### 1. Install and sign in
+
+Follow the [official Claude Code installation guide](https://code.claude.com/docs/en/setup). On Windows, for example, use WinGet:
+
+```powershell
+winget install Anthropic.ClaudeCode
+```
+
+After installation, open a new terminal, check the version, and start Claude Code:
+
+```bash
+claude --version
+claude
+```
+
+Follow the sign-in instructions on the first launch. If you are already in the interactive interface, enter `/exit` to return to the terminal. Run the following MCP management commands in the terminal, not as chat messages.
+
+#### 2. Add the PXView MCP service
+
+Start PXView and check the service address in its MCP panel. Open the working directory where you intend to use PXView, then run the following command (choose one configuration scope):
+
+```bash
+claude mcp add --transport http --scope user pxview http://127.0.0.1:10110/mcp
+```
+
+`--transport http` selects Streamable HTTP; `pxview` is the server name. The default port is 10110. If you changed it, use the actual service address. PXView's local MCP service does not require a Claude API key.
+
+| Scope | Use case | Storage location |
+| --- | --- | --- |
+| user | All projects under your user account | `~/.claude.json` |
+| local (default) | Personal use within the current project | Project entry in `~/.claude.json` |
+| project | Shared configuration for a team | `.mcp.json` at the project root |
+
+Use `--scope local` to restrict the server to your current project, or `--scope project` to share it with the project. Do not register the same server repeatedly in different scopes.
+
+#### 3. Use a project configuration file (optional)
+
+To configure the service through a file rather than the command, create or edit `.mcp.json` at the project root:
+
+```json
+{
+  "mcpServers": {
+    "pxview": {
+      "type": "http",
+      "url": "http://127.0.0.1:10110/mcp"
+    }
+  }
+}
+```
+
+If the file already exists, merge the pxview entry into mcpServers and preserve other servers. When you start Claude Code, review the project MCP configuration and approve it if trusted. This is equivalent to project-scoped configuration; do not run add again.
+
+#### 4. Verify connectivity and invoke a tool
+
+Check the server from your terminal:
+
+```bash
+claude mcp list
+claude mcp get pxview
+```
+
+Confirm the URL and Connected status. Then launch `claude` and enter the following in its interactive interface:
+
+```text
+/mcp
+```
+
+Select pxview to inspect its status and available tools. The current PXView service provides 45 tools; the count can vary with the software version.
+
+Send this prompt for a read-only test:
+
+> Call the PXView get_devices tool to list device names and IDs. Do not start acquisition, connect devices, or modify any settings.
+
+If prompted for approval, approve only this device query. Compare the actual tool result with the device list in PXView rather than relying solely on Claude's written response.
+
+#### 5. Manage and troubleshoot the connection
+
+| Situation | Resolution |
+| --- | --- |
+| pxview is missing | Check the working directory and scope with claude mcp list |
+| Failed to connect | Verify PXView is running and the port is correct; inspect /mcp |
+| Pending approval | Review and approve the trusted project configuration in Claude Code |
+| No tool call | Explicitly request get_devices and check tool availability in /mcp |
+| Change port or remove configuration | Remove the entry in its original scope before adding the new URL |
+
+To remove the user-scoped configuration above:
+
+```bash
+claude mcp remove pxview --scope user
+```
+
+Removing the MCP configuration does not close PXView or stop ongoing acquisition. See the [official Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for details.
+
+### Codex
+
+The Codex CLI and IDE extension support Streamable HTTP MCP and can connect directly to PXView. The following example uses the local Codex CLI.
+
+#### 1. Install and sign in
+
+With Node.js installed, install the official Codex CLI through npm:
+
+```bash
+npm install -g @openai/codex
+```
+
+Alternatively, use the installation methods in the [official Codex CLI guide](https://developers.openai.com/codex/cli). Open a new terminal and run:
+
+```bash
+codex --version
+codex
+```
+
+Follow the client's first-launch instructions to sign in or configure available API credentials. Exit the interactive interface when finished, and return to the terminal to manage MCP servers.
+
+#### 2. Add the PXView MCP service
+
+Ensure PXView is running and its MCP panel shows that the service is active. Run:
+
+```bash
+codex mcp add pxview --url http://127.0.0.1:10110/mcp
+```
+
+Codex writes the user MCP configuration. The server name is pxview, and its URL points to the local PXView service, which does not require an OpenAI API key. Codex model authentication and the PXView MCP connection are independent.
+
+#### 3. Use config.toml (optional)
+
+To maintain the configuration directly, edit `~/.codex/config.toml` (or config.toml under CODEX_HOME if set). Add this TOML table:
+
+```toml
+[mcp_servers.pxview]
+url = "http://127.0.0.1:10110/mcp"
+startup_timeout_sec = 20
+tool_timeout_sec = 60
+```
+
+Preserve existing model, permission, and MCP settings. If the table already exists, edit it instead of defining it twice. startup_timeout_sec controls the connection startup timeout; tool_timeout_sec controls the timeout for an individual tool call. For long acquisitions, use PXView's status tools instead of indiscriminately increasing timeouts.
+
+#### 4. Verify connectivity and invoke a tool
+
+Run these commands in the terminal:
+
+```bash
+codex mcp list
+codex mcp get pxview
+```
+
+Confirm that pxview is enabled and its URL is correct. A configuration listing does not establish connectivity. Restart Codex, and enter the following in its interactive interface:
+
+```text
+/mcp
+```
+
+Check that pxview's tools have loaded. Send this prompt:
+
+> Use the PXView get_devices tool to list available devices and IDs. Do not start acquisition, connect devices, or change settings.
+
+If the client asks for tool approval, approve only this read-only query and inspect the actual result. The local IDE extension can reuse the user MCP configuration; reload the client or start a new session after changes.
+
+#### 5. Manage and troubleshoot the connection
+
+| Situation | Resolution |
+| --- | --- |
+| Command not recognized | Check codex --version and codex mcp --help |
+| Configuration does not take effect | Check config.toml, CODEX_HOME, and duplicate tables |
+| MCP startup failure | Check the PXView service URL and status; restart Codex if needed |
+| Tool call times out | Check acquisition status and distinguish connection from tool execution timeouts |
+| Using WSL or a remote environment | 127.0.0.1 refers to the client environment; verify that it can reach the PXView host |
+
+Remove the configuration with:
+
+```bash
+codex mcp remove pxview
+```
+
+This removes only the connection configuration in Codex; it does not stop hardware acquisition. See the [official Codex MCP documentation](https://developers.openai.com/codex/mcp) for more options.
+
+### DeepSeek Harness (DSH)
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) connects to PXView through the bundled `@deepseek-ai/dsh-mcp-client`. DSH is the AI client; PXView is an MCP tool server, not a model provider.
+
+1. Start PXView and confirm that MCP is running. Run `dsh --version` to check the installation. Desktop users can use the CLI provided by the app.
+2. Download [pxview-dsh.cordis.yml](/pxview-dsh.cordis.yml), or save the following configuration under that name.
+
+```yaml
+- insert:
+    - id: mcp-pxview
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pxview
+        transport: streamable-http
+        url: http://127.0.0.1:10110/mcp
+```
+
+3. Open a terminal in the file's directory and launch DSH Web:
+
+```bash
+dsh web --patch ./pxview-dsh.cordis.yml
+```
+
+If the default port is occupied, close the existing Web instance or specify another port with `--port 3081`. Select a configured model, open a new conversation, and send:
+
+> Call mcp__pxview__get_devices to list available devices and IDs. Do not start acquisition or change settings.
+
+Check that the actual tool call returns device information. DSH registers PXView tools as `mcp__pxview__<tool-name>`.
+
+4. To connect automatically on future launches, merge the insert entry into the appropriate configuration file:
+
+| Client | Configuration file |
+| --- | --- |
+| DSH Web | `~/.dsh/profiles/web/cordis.patch.yml` |
+| DSH Desktop | `~/.dsh/profiles/desktop/cordis.patch.yml` |
+
+On Windows, ~ is the user home directory; use DSH_HOME instead if configured. Replace an empty list `[]`; otherwise merge the entry without overwriting unrelated settings or duplicating the server name. Restart the client after saving. If DSH includes the matching MCP client, do not install an older plugin separately.
+
+Inspect the composed Web configuration:
+
+```bash
+dsh --profile web --patch ./pxview-dsh.cordis.yml --dump-config
+```
+
+Check for mcp-pxview; omit --patch for permanent configuration. A configuration check does not prove connectivity; verify with an actual tool call. Do not share the full configuration output. See the [official MCP client documentation](https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/mcp/mcp-client) for more options.
+
+### Other clients
+
+In a client that supports Streamable HTTP, add an MCP server named pxview with the address `http://127.0.0.1:10110/mcp`. For clients such as OpenCode, use the remote MCP configuration method supported by their current version.
+
+The Claude Code and Codex commands in the PXView panel provide connection examples. Compatibility depends on your installed client version.
+
+## First use
+
+Once connected, ask the AI to perform a read-only operation first:
+
+> Use PXView to query available devices and list their names and IDs. Do not start acquisition yet.
+
+After confirming the device and channels, specify a capture task:
+
+> Use an available Demo device, check its supported operating modes and sample rates, select logic analysis mode, capture a short signal with supported parameters, and show the analysis results.
+
+Before connecting physical hardware, verify wiring, input voltage limits, sample rates, and trigger conditions. Do not let AI configure hardware before electrical conditions have been confirmed.
+
+## Standard workflow
+
+1. Query devices with `get_devices`.
+2. Establish a session with `create_session`, or use the currently connected session.
+3. Query supported operating modes and switch to the desired mode.
+4. Query channels and configure acquisition and trigger parameters.
+5. Add protocol decoders as needed.
+6. Start acquisition with `start_capture`. Omit `deviceId` when a session is already established and configured.
+7. Use `wait_capture` for a single Buffer capture; use `stop_capture` to end Stream acquisition.
+8. Query waveforms, measurements, and decoded results, then export as needed.
+
+## Available MCP tools
+
+The current interface provides 45 tools.
+
+| Category | Tools |
+|---|---|
+| Operating modes | `get_supported_work_modes`, `get_work_mode`, `switch_work_mode` |
+| Devices and channels | `get_devices`, `get_channels`, `refresh_device_list`, `connect_device`, `disconnect_device` |
+| Acquisition | `start_capture`, `stop_capture`, `wait_capture`, `get_capture_status` |
+| Sessions and files | `list_sessions`, `create_session`, `destroy_session`, `set_active_session`, `get_session_status`, `load_capture`, `save_capture`, `close_capture` |
+| Protocol decoding | `list_analyzers`, `get_analyzer_options`, `add_analyzer`, `remove_analyzer`, `get_analyzer_results`, `get_active_decoders`, `clear_all_decoders`, `reconfigure_decoder` |
+| Configuration | `set_sample_config`, `configure_channel`, `configure_trigger`, `configure_probe`, `configure_glitch_filter`, `configure_signal_invert`, `get_config`, `set_config`, `set_export_config` |
+| Waveforms and measurement | `get_samples`, `find_next_edge`, `find_pattern`, `get_measurement_results`, `configure_cursors`, `configure_error_state` |
+| Data export | `export_raw_data`, `export_data_table_csv` |
+
+Available tools depend on the operating mode. Logic decoding and glitch filtering apply to Logic/MSO. Probe configuration and analog measurements apply to the corresponding Analog/DSO/MSO modes. See the [MCP API Explorer](/en/docs/reference/mcp-schema) for complete parameters, or query the running service with tools/list.
+
+## Acquisition parameters
+
+`start_capture` accepts the following parameters directly, without an additional nested configuration object.
+
+| Parameter | Description |
+|---|---|
+| deviceId | Optional device ID; defaults to the active device |
+| digitalChannels / analogChannels | List of digital or analog channel indexes |
+| digitalSampleRate / analogSampleRate | Sample rate (Hz) |
+| digitalThresholdVolts | Digital threshold voltage |
+| channelMode | Buffer or Stream, case-sensitive |
+| captureMode | manual, single, repeat, or loop |
+| durationSeconds | Timed capture duration in seconds |
+| sampleCount | Sample count limit |
+| repeatIntervalSeconds | Interval between repeated captures in seconds |
+| instant | Immediate capture option |
+| pattern | Demo signal pattern |
+| rleEnabled | RLE compression toggle |
+
+Note: In Stream mode, the current MCP interface ignores durationSeconds and sampleCount. End acquisition with stop_capture. Triggers and glitch filtering use separate configuration tools.
+
+## Test the MCP API directly
+
+The following PowerShell example runs on Windows to check server availability. No model API key is required.
+
+```powershell
+$url = 'http://127.0.0.1:10110/mcp'
+$headers = @{ Accept = 'application/json, text/event-stream' }
+
+$init = @{
+  jsonrpc = '2.0'
+  id = 1
+  method = 'initialize'
+  params = @{
+    protocolVersion = '2025-03-26'
+    capabilities = @{}
+    clientInfo = @{ name = 'pxview-test'; version = '1.0' }
+  }
+} | ConvertTo-Json -Depth 8
+
+Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $init
+```
+
+Query the full tool list:
+
+```powershell
+$body = '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+$result = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+$result.result.tools | Select-Object name, description
+```
+
+Query devices (read-only):
+
+```powershell
+$body = '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_devices","arguments":{}}}'
+Invoke-RestMethod -Uri $url -Method Post -Headers $headers -ContentType 'application/json' -Body $body
+```
+
+## Web client
+
+If the installation includes the web client, open the browser chat page through the MCP panel, or visit `http://127.0.0.1:10110/`.
+
+Configure the model service's API base URL, API key, and model in the web settings. Keep the API key secure and out of public documentation, screenshots, and repositories.
+
+Projects building the web client from source provide these build targets:
+
+```bash
+ninja webui
+ninja install-webui
+```
+
+See [AI Analysis](/en/docs/ai) for more natural-language workflows and [Command-Line Quick Start](/en/docs/cli) for command-line automation.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| Connection fails | Verify PXView is running, the port is correct, and Streamable HTTP is selected |
+| No active session | Check the device connection, then create or select a session |
+| Tool call fails | Query the current tools/list schema and verify parameters and operating mode |
+| Empty decoding results | Check acquisition status, channel mapping, and decoder parameters |
+| Stream wait times out | End acquisition explicitly with stop_capture |
+| Web client inaccessible | Check whether the installation includes the web client, or build and install it from source |
+
+The default service is intended for local access. Do not expose an MCP port capable of controlling hardware to the public internet without authorization.

@@ -1,0 +1,134 @@
+---
+title: Python Automation
+description: Use the Python SDK to connect to PXView, capture signals, read samples, decode protocols, and export data.
+---
+
+The Python SDK (pxview-automation) is useful for automated tests, batch captures, protocol verification, and repeatable measurements. It communicates with PXView through MCP without additional third-party runtime libraries.
+
+## Installation
+
+Python 3.8 or later is required. Open a terminal in the pxview-automation directory in the PXView source tree and install the SDK:
+
+```powershell
+python --version
+python -m pip install -e .
+```
+
+## Start PXView
+
+Launch the GUI and verify the MCP service is available, or start headless mode from the installation directory:
+
+```powershell
+.\PXView.exe --headless
+```
+
+The default MCP endpoint is `http://127.0.0.1:10110/mcp`.
+
+## Query devices
+
+```python
+from pxview_automation import McpClient
+
+with McpClient() as client:
+    client.connect()
+    for device in client.get_devices(include_simulation_devices=True):
+        print(device)
+```
+
+The device list contains device IDs and types. Use the actual returned ID in subsequent operations rather than hardcoding a device number.
+
+## Your first Demo capture
+
+This example uses the low-level SDK to select a Demo device and establish a session. Acquisition parameters must be supported by the device.
+
+```python
+from pxview_automation import McpClient
+
+with McpClient() as client:
+    client.connect()
+    devices = client.get_devices(include_simulation_devices=True)
+    demo = next(d for d in devices if d.get("is_demo"))
+    client.create_session(device_id=demo["id"])
+    client.switch_work_mode(0)
+    print(client.get_channels())
+
+    client.start_capture(
+        digitalChannels=[0, 1],
+        digitalSampleRate=1_000_000,
+        channelMode="Buffer",
+        captureMode="single",
+        durationSeconds=1.0,
+    )
+    client.wait_capture(timeout_seconds=30)
+    print(client.get_capture_status())
+
+    data = client.get_samples(0, "logic", 0, 1000)
+    print(data)
+```
+
+Logic mode is identified by 0. Digital sample rates are in Hz. Logic samples are bit-packed with eight samples per byte, least significant bit first. Use unpack_logic_samples to expand them. Query the exact returned range with get_samples_meta.
+
+## Protocol decoding
+
+Before logic acquisition, query available decoders and their actual channel requirements, and select a decoder ID matching the signal.
+
+```python
+for decoder in client.list_analyzers():
+    print(decoder)
+
+# Example: when the device provides the i2c_c decoder
+print(client.get_analyzer_options("i2c_c"))
+analyzer = client.add_analyzer(
+    "i2c_c",
+    settings={"channelMap": {"scl": 0, "sda": 1}},
+)
+print(analyzer)
+```
+
+Start acquisition in the same connection and session. After acquisition and decoding finish, call `get_analyzer_results()` with the returned `analyzerId` and read the `annotations` field in the response. Use the decoder IDs, channel names, and channel indexes returned by queries.
+
+## Export data
+
+After acquisition, specify the export format, directory, and channels:
+
+```python
+client.export_raw_data(
+    format="csv",
+    directory="./output",
+    digital_channels=[0, 1],
+)
+```
+
+Supported formats are csv, binary, vcd, hex, and bits. Non-binary formats such as CSV require explicit export channels. Paths are resolved on the computer hosting the PXView service.
+
+## Query tools and parameters
+
+The SDK retrieves live tool definitions from the server:
+
+```python
+with McpClient() as client:
+    client.connect()
+    schema = client.dump_schema("mcp-schema.json")
+    print(schema["toolCount"])
+    for name in schema["tools"]:
+        print(name)
+```
+
+PXView provides 45 MCP tools. See the [MCP API Explorer](/en/docs/reference/mcp-schema) for complete parameters. Python methods and MCP tools do not have a strictly one-to-one relationship: some Python convenience methods call consolidated tools.
+
+## High-level and low-level interfaces
+
+| Interface | Purpose |
+|---|---|
+| McpClient | Precise calls to MCP tools and parameters |
+| PXView | High-level wrappers for device queries, decoding, and export |
+| PXViewProcess | Launch and manage a background PXView process |
+
+For timed acquisition, use the high-level `capture()` method's `duration_s` argument or explicit McpClient parameters. If a session already exists and decoders or triggers have been configured, omit `device_id` when starting acquisition.
+
+## Further reading
+
+- [Python API Reference](/en/docs/reference/python-api)
+- [Python Automation Examples](/en/docs/reference/examples)
+- [MCP Integration and Tool List](/en/docs/mcp)
+- [Command-Line Quick Start](/en/docs/cli)

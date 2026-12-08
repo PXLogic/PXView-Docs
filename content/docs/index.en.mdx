@@ -1,0 +1,107 @@
+---
+title: Welcome to PXView
+description: Discover PXView's open-source origins, development history, signal analysis capabilities, and automation workflows.
+---
+
+PXView is open-source signal analysis software for electronics development, embedded debugging, digital circuit testing, and protocol analysis. It is also the host application for PXLogic logic analyzers.
+
+From inspecting the logic levels on a single signal line to decoding complex communication protocols and automating tests with scripts or AI, PXView brings device control, signal acquisition, waveform visualization, measurement, protocol decoding, and data management together in one platform.
+
+## The origins of PXView
+
+PXView was not built from scratch. It draws on years of development in open-source electronic measurement software.
+
+- [sigrok](https://sigrok.org/) is an open-source signal acquisition and analysis project that provides instrument drivers, data processing, and protocol decoding.
+- PulseView is a graphical signal analysis tool in the sigrok ecosystem that lets users inspect digital and analog waveforms.
+- [DSView](https://www.dreamsourcelab.com/) builds on sigrok and PulseView to provide desktop software and hardware support for logic analyzers.
+- PXView continues development on top of DSView and sigrok. Its early releases were based on DSView 1.3.1, adding native hardware support and gradually expanding acquisition, decoding, performance optimization, and automation capabilities.
+
+This lineage allows PXView to inherit established signal analysis concepts while evolving independently around PXLogic hardware and practical engineering requirements.
+
+## Development history
+
+### 2024: Starting with hardware support
+
+PXView V1.0.0 introduced SCI Logic hardware support. The early project targeted 32-channel USB 3.0 logic analyzers with sampling rates of up to 1 GSa/s, and added PWM output.
+
+Throughout 2024, releases V1.1 through V1.3 improved USB data transfer, Buffer and Stream acquisition, trigger positioning, channel configuration, FPGA firmware, and protocol decoding. The focus was on reliable high-speed acquisition and stable coordination between the hardware and host application.
+
+### 2025: Refining everyday measurement workflows
+
+The V1.4 series continued to improve USB 2.0 and USB 3.0 transfers, streaming acquisition buffers, trigger position adjustment, and acquisition stability.
+
+As the software and firmware matured, PXView grew from a basic hardware acquisition application into an engineering tool covering acquisition setup, waveform inspection, triggering, decoding, and data management.
+
+### 2026: Evolving the core architecture and automation
+
+PXView continued modernizing its underlying architecture with Qt 6 and modern C++. Core capabilities such as device control, acquisition management, and data processing were gradually separated from the graphical interface, and the project migrated to a newer libsigrok foundation.
+
+For protocol decoding, high-performance native C decoders were introduced alongside the existing Python decoder ecosystem, providing additional options for analyzing large captures.
+
+PXView also introduced MCP, a web client, command-line tools, and a Python automation interface, extending signal analysis beyond mouse-driven desktop workflows. The V1.6 series further improved file import and export, streaming acquisition and decoding, waveform interaction, and performance.
+
+## An open hardware driver ecosystem
+
+PXView's acquisition layer is built on libsigrok 0.6.0 and libusb. In addition to native PXLogic devices, it supports Sipeed SLogic, CH32H417, WeAct Studio Logic Analyzer V2, and a range of upstream sigrok logic analyzers.
+
+See [Device Integration and USB Communication](/en/docs/hardware) for the driver architecture, USB communication, and compatible devices.
+
+## PXView's technical architecture
+
+| Component | Primary responsibility |
+| --- | --- |
+| libsigrok | Connecting instruments, managing hardware drivers, and acquiring data |
+| libsigrokdecode | Translating raw signals into human-readable protocol data |
+| PXView Core | Managing acquisition, sessions, waveform data, measurement, and remote control |
+| Qt desktop interface | Device settings, waveform visualization, triggering, measurement, and decoding |
+| WebUI and MCP | Natural-language interaction and integration with external AI tools |
+| CLI and Python | Repeatable automation workflows |
+
+PXView provides the core analysis capabilities. The desktop interface, scripts, and AI are different ways to use them.
+
+## What can PXView do?
+
+- **Signal acquisition:** Choose supported acquisition modes and configure channels, sample rates, capture duration, and trigger conditions.
+- **Waveform inspection and measurement:** Zoom and pan through waveforms, and use cursors and measurement tools to analyze pulse widths, periods, and frequencies.
+- **Protocol decoding:** Decode communication protocols such as UART, I²C, SPI, CAN, PWM, USB, and JTAG, and inspect their data and timing relationships.
+- **Long captures and data processing:** Use Stream acquisition, disk caching, and glitch filtering to help analyze complex signals.
+- **File and data management:** Save and load acquisition sessions, import external waveforms, and export raw data and decoded results.
+- **Automated testing:** Use the command line, Python, and MCP to query devices, capture signals, decode protocols, and export results.
+
+Channel counts, sample rates, operating modes, and hardware features vary by device. PXLogic devices receive native support; available features on other compatible devices depend on the driver and hardware capabilities.
+
+## From manual operation to automated analysis
+
+PXView offers multiple ways to work, depending on your workflow and task.
+
+| Interface | Typical use |
+| --- | --- |
+| Desktop GUI | Everyday hardware debugging, waveform inspection, manual measurement, and protocol analysis |
+| AI WebUI | Querying devices and performing analysis in natural language |
+| MCP | Connecting PXView to AI clients that support MCP |
+| CLI | Batch capture, command-line testing, and automation |
+| Python | Writing repeatable test scripts and integrating them into engineering projects |
+| Headless operation | Running automation without a desktop window |
+
+AI is optional. You do not need an AI model or API key to use PXView's basic acquisition, measurement, and decoding features.
+
+## Getting started
+
+If you are new to logic analyzers, start with the user guide. Use the built-in Demo device to learn signal acquisition and protocol decoding before connecting real hardware.
+
+- [User Guide](/en/docs/manual): Installation, device connection, acquisition, measurement, protocol decoding, and file management.
+- [Your first capture](/en/docs/manual/first-capture): Follow illustrated steps to complete your first acquisition.
+- [Device Integration and USB Communication](/en/docs/hardware): Learn about libsigrok, libusb, and compatible logic analyzers.
+- [Protocol Decoders](/en/docs/decoders): Explore protocol decoding and decoder development.
+- [AI Analysis](/en/docs/ai): Configure a model in the WebUI and control devices using natural language.
+- [MCP Integration](/en/docs/mcp): Connect external AI clients.
+- [Command-Line Interface](/en/docs/cli): Run automated tasks from the command line.
+- [Python SDK](/en/docs/python): Integrate signal analysis into Python programs.
+
+## Open source and acknowledgments
+
+PXView is licensed under the GNU General Public License (GPL-3.0-or-later).
+
+We thank sigrok, PulseView, DreamSourceLab DSView, their developers, and the open-source community for their contributions. PXView continues to build on their work, and welcomes users to help improve the software by reporting issues, suggesting features, and contributing code.
+
+For more product and technical information, visit the [official PXLogic website](https://marrychip.com/).

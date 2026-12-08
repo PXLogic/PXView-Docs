@@ -1,0 +1,132 @@
+---
+title: Installer and Launch Options
+description: Learn what PXView, Agent, CLI, Daemon, and local automation documentation do, and choose a suitable workflow.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+After installing PXView, you will find several shortcuts in the **PXView** folder of the Windows Start menu. These are not seven different signal analysis applications; they are different entry points into the same platform.
+
+For manual acquisition, waveform inspection, and protocol decoding, simply open PXView. No AI configuration or Python installation is required.
+
+## Which shortcuts are installed?
+
+| Shortcut | Launch target | Purpose |
+| --- | --- | --- |
+| PXView | `PXView.exe` | Graphical interface for manual capture, measurement, and protocol decoding |
+| PXView Agent | `PXView-Agent.exe` | Standalone AI desktop client |
+| PXView CLI | `cmd.exe /k` launches `pxview-cli.cmd` | Operate a running PXView service from a terminal |
+| PXView Daemon | `pxviewd.exe` | Headless acquisition, decoding, and automation service |
+| PXView Automation Docs | `share/pxview/python/docs/cli-reference.md` | Local CLI command reference |
+| Website | `PXView.url` | Open the product website |
+| Uninstall | `uninst.exe` | Uninstall PXView |
+
+Desktop shortcuts are also created for PXView and PXView Agent. The Agent is available only when its executable is included in the installer.
+
+## PXView: Traditional graphical interface
+
+Double-click **PXView**. In the main window, select a device, configure channels and acquisition parameters, set triggers, inspect waveforms, add protocol decoders, and save captures.
+
+This is the primary entry point for everyday manual hardware debugging. External AI clients, CLI, and Python can also connect to the MCP service running in the main application; a separate Daemon is not required.
+
+![PXView main interface](/manual/ug25/p07-04.png)
+
+Next: [Your first manual capture](/en/docs/manual/first-capture).
+
+## PXView Agent: AI desktop client
+
+Double-click **PXView Agent** to open a standalone AI desktop window. It wraps the web client using Tauri and attempts to launch a PXView headless child process from the installation directory:
+
+```text
+PXView.exe --headless --port 10110 --ws-port 10430
+```
+
+Configure a tool-capable model provider's API URL, API key, and model ID in the Agent to start a natural-language conversation. For your first test, ask the AI to list available devices without starting acquisition. MCP connectivity and model API availability are separate concerns.
+
+Closing the Agent's main window cleans up the child process it launched. For a long-running automation service, use the standalone Daemon instead of relying on the Agent window's lifetime.
+
+Next: [AI-assisted analysis](/en/docs/ai), [MCP integration](/en/docs/mcp).
+
+## PXView CLI: Command-line client
+
+Open **PXView CLI** from the Start menu to launch a command prompt and execute the CLI startup script in the installation directory. Windows Setup bundles the Python runtime and automation client; a separate system Python installation or pip install is unnecessary.
+
+First start the MCP service in PXView or launch PXView Daemon. Then enter these commands in the CLI window:
+
+```batch
+pxview-cli --help
+pxview-cli list-devices
+pxview-cli --json list-devices
+```
+
+The first command displays help; the next two read the current device list, with the last producing JSON for scripting. Opening the CLI shortcut alone does not start an independent acquisition service.
+
+If pxview-cli is not found in an ordinary terminal, navigate to the actual installation directory and run pxview-cli.cmd. The installer does not automatically modify the system PATH.
+
+Next: [CLI quick start](/en/docs/cli), [CLI command reference](/en/docs/reference/cli-reference), [Python automation](/en/docs/python).
+
+## PXView Daemon: Headless service
+
+Open **PXView Daemon** from the Start menu to launch the console executable pxviewd.exe. It shares the core acquisition, session, and decoding capabilities of the graphical application but does not create a graphical window.
+
+The Daemon is suitable for continuous automated testing, scripted captures, and external MCP clients. Its console displays logs; keep the window open while the service is needed.
+
+Alternatively, run these commands in PowerShell from the installation directory:
+
+```powershell
+.\pxviewd.exe --help
+.\pxviewd.exe --port 10110 --ws-port 10430
+```
+
+The default MCP port is 10110 and the WebSocket port is 10430. If you change the ports, update the client connection settings as well. After acquisition is finished and data is saved, press Ctrl+C to stop the service.
+
+The Daemon is not the CLI: the former hosts a service, while the latter connects to it. It is also not a Windows system service: this shortcut starts an ordinary console process.
+
+## Local automation documentation, website, and uninstall
+
+**PXView Automation Docs** opens the Markdown command reference bundled with the installer. It can be read offline. If Windows has no Markdown file association, open `share/pxview/python/docs/cli-reference.md` in a text editor.
+
+**Website** opens the product website. **Uninstall** launches the uninstaller. Before upgrading or uninstalling, finish acquisition, save files you want to keep, and exit any running PXView, Agent, and Daemon instances.
+
+## How do the entry points work together?
+
+<Mermaid chart={"flowchart TD\n GUI[PXView GUI] --> Core[PXView Core]\n Agent[PXView Agent] -->|starts| Headless[PXView headless child]\n Headless --> Core\n Daemon[PXView Daemon] --> Core\n CLI[CLI / Python / External AI] --> MCP[MCP service]\n MCP -->|connect to one instance| GUI\n MCP --> Headless\n MCP --> Daemon\n Core --> HW[Logic analyzer]"} />
+
+Core represents shared implementation code, not a separate central process that must be launched. The GUI, Agent-owned headless process, and Daemon each have their own running instance and session state. CLI, the Python SDK, Claude Code, Codex, and DeepSeek Harness connect to the selected instance over MCP.
+
+## Which entry point should I use?
+
+| Task | Recommended entry point |
+| --- | --- |
+| Manual capture, measurement, and protocol decoding | PXView |
+| Natural-language analysis in a standalone desktop window | PXView Agent |
+| External AI with an existing GUI instance | PXView + MCP client |
+| Command-line control of an existing service | PXView CLI |
+| Continuous headless automation service | PXView Daemon |
+| Batch testing or application integration | PXView Daemon + CLI or Python SDK |
+| Offline command reference | PXView Automation Docs |
+
+When getting started, run only one instance responsible for hardware acquisition. The GUI, Agent backend, and Daemon may compete for the same USB device or default listening ports. Do not start a duplicate service just to use the CLI, and do not start multiple acquisition instances without confirming device ownership.
+
+## Main files in the installation directory
+
+```text
+PXView/
+├── PXView.exe
+├── PXView-Agent.exe
+├── pxviewd.exe
+├── pxview-cli.cmd
+├── python.exe
+├── python._pth
+└── share/
+    └── pxview/
+        └── python/
+            ├── pxview_automation/
+            └── docs/
+                ├── cli-reference.md
+                └── examples.md
+```
+
+This is a simplified directory listing of the main entry points and automation resources, not a complete file inventory. Use the actual directory selected during installation. Keep the accompanying runtime libraries and resources together rather than copying individual executables elsewhere.
+
+See [Installation and interface overview](/en/docs/manual/installation) and the [technical reference](/en/docs/reference) for more information.

@@ -1,0 +1,39 @@
+---
+title: USB Communication Basics
+description: Understand devices, configurations, interfaces, endpoints, and transfer types.
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { UsbLesson } from '@/components/hardware-learning';
+
+## The USB device hierarchy
+
+The host enumerates the device, reads the VID/PID from the device descriptor, and then reads the configuration, interface, and endpoint descriptors. The VID/PID is used to match candidate drivers, and the serial number can help distinguish devices of the same model.
+
+<Mermaid chart={"flowchart TD\n A[USB Device] --> B[Configuration]\n B --> C[Interface 0]\n C --> D[EP 0x01 OUT commands]\n C --> E[EP 0x81 IN responses]\n C --> F[EP 0x82 IN logic data]"} />
+
+The IN and OUT directions are relative to the host. 0x82 is endpoint 2 IN and 0x01 is endpoint 1 OUT. These endpoints come from CH32H417; they are not mandated by the generic USB specification.
+
+| Transfer type | Purpose |
+| --- | --- |
+| Control | Enumeration, device control, vendor commands |
+| Bulk | Reliable transfer of large volumes of data; can also carry short commands |
+| Interrupt | Periodic low-latency status reports |
+| Isochronous | Continuous data with timing constraints where loss is tolerated |
+
+Logic analyzers commonly use Bulk IN to retrieve capture data. USB packet boundaries are not sample-frame boundaries, so the driver must parse according to the firmware protocol.
+
+<UsbLesson />
+
+## Inspecting a device yourself
+
+On Linux, run:
+
+```bash
+lsusb
+lsusb -t
+```
+
+The first command lists the VID/PID; the second shows the topology and link speed. For CH32H417, connecting to a different USB port may change the PID and the speed. Do not infer the current actual speed from a USB 3.0 label on the enclosure alone.
+
+On Windows you can view the hardware ID in Device Manager; developers can read the descriptors with the [read-only USB enumeration script](/driver-labs/usb_probe.py). That script does not send any device commands.

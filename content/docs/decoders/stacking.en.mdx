@@ -1,0 +1,379 @@
+---
+title: Protocol Stacking
+description: Write a pair of lower and upper decoders from scratch and learn the Python and C protocol event interfaces.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+Protocol stacking separates signal samples from higher-level meaning. For example, an I²C decoder identifies addresses, data, and acknowledgements, and an LM75 decoder consumes those events to interpret register data as a temperature.
+
+This chapter first implements a simple custom protocol: the lower layer reads CLK and DATA and produces one byte per eight bits; the upper layer combines two consecutive bytes into a big-endian 16-bit integer. With the input 0x12, 0x34, 0x56, the lower layer shows three bytes and the upper layer shows `Word: 0x1234`, while the third byte waits for the next byte to arrive.
+
+<Mermaid chart={"flowchart TD\n A[Raw CLK / DATA samples] --> B[stack_byte lower layer]\n B --> C[Byte annotations 12 / 34 / 56]\n B -->|BYTE structured events| D[stack_word upper layer]\n D --> E[Word: 0x1234]"} />
+
+[Download the complete Python two-layer module](/stack_lesson_python.zip) · [Lower-layer C source](/stack_byte_c.c) · [Upper-layer C source](/stack_word_c.c) · [Test script](/stack_lesson_test.py)
+
+## 1. Design the contract between the layers first
+
+| Property | Lower layer | Upper layer |
+| --- | --- | --- |
+| ID (Python) | stack_byte | stack_word |
+| ID (C) | stack_byte_c | stack_word_c |
+| inputs | logic | stack_byte |
+| outputs | stack_byte | none |
+| Physical channels | CLK, DATA | none |
+| Event | BYTE plus one unsigned 8-bit integer | Receives BYTE |
+| Sample range | Start and end sample of one byte | Full range of both bytes |
+
+Note that the protocol name and the decoder ID are different concepts. The C lower layer's ID ends in `_c`, but its `outputs` still declares `stack_byte`. The upper layer's `inputs` must match that protocol name.
+
+This example assumes the capture starts on a byte boundary and has no chip select, frame header, or checksum; a real protocol needs to define the corresponding boundary and error-recovery events.
+
+## 2. Python: create the lower-layer module
+
+Create the directories first:
+
+```text
+stack_byte/
+  __init__.py
+  pd.py
+stack_word/
+  __init__.py
+  pd.py
+```
+
+Both `__init__.py` files have the same content:
+
+```python
+from .pd import Decoder
+```
+
+### Declare the protocol and channels
+
+The lower-layer `pd.py` defines `outputs` rather than only declaring annotations:
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'stack_byte'
+    name = 'Stack byte'
+    longname = 'Stack byte source'
+    desc = 'Read eight bits and emit a byte event.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = ['stack_byte']
+    tags = ['Util']
+    options = ()
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    annotations = (('byte', 'Byte'),)
+    annotation_rows = (('bytes', 'Bytes', (0,)),)
+```
+
+### Register two kinds of output
+
+Continue inside the Decoder class:
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out_ann = self.out_proto = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+        self.out_proto = self.register(srd.OUTPUT_PYTHON)
+```
+
+OUTPUT_ANN is for humans; OUTPUT_PYTHON is for upper decoders to consume. Register them separately and keep their IDs apart.
+
+### Collect and emit a byte
+
+```python
+    def decode(self):
+        while True:
+            value = 0
+            for i in range(8):
+                clk, data = self.wait({0: 'r'})
+                if i == 0:
+                    ss = self.samplenum
+                value = (value << 1) | data
+            es = self.samplenum
+            self.put(ss, es, self.out_ann, [0, [f'0x{value:02X}']])
+            self.put(ss, es, self.out_proto, ['BYTE', value])
+```
+
+The last `put` is the key to stacking: what is passed is a command and an integer in a Python list, not annotation text. The start and end sample numbers of each byte are passed to the upper layer at the same time.
+
+## 3. Python: create the upper-layer module
+
+The upper layer `stack_word/pd.py` uses the same API, but its input is no longer `logic` and it has no `channels` attribute.
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'stack_word'
+    name = 'Stack word'
+    longname = 'Stack word consumer'
+    desc = 'Combine two byte events into a big-endian word.'
+    license = 'gplv2+'
+    inputs = ['stack_byte']
+    outputs = []
+    tags = ['Util']
+    options = ()
+    annotations = (('word', 'Word'),)
+    annotation_rows = (('words', 'Words', (0,)),)
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.first = None
+        self.ss = 0
+        self.out_ann = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+
+    def decode(self, ss, es, data):
+        if not isinstance(data, (tuple, list)) or len(data) != 2:
+            return
+        cmd, value = data
+        if cmd != 'BYTE' or type(value) is not int or not 0 <= value <= 255:
+            return
+        if self.first is None:
+            self.first = value
+            self.ss = ss
+            return
+        word = (self.first << 8) | value
+        self.put(self.ss, es, self.out_ann, [0, [f'Word: 0x{word:04X}']])
+        self.first = None
+```
+
+Unlike the lower layer, the upper layer's `decode(self, ss, es, data)` is called once per event and needs no `while True` or `self.wait`. The first call stores the high byte and the start point, the second call combines the data and emits the result, then clears the pending byte. Use `None` rather than 0 to test whether a byte is pending, because 0x00 is valid data too.
+
+## 4. C: define the lower-layer sender
+
+The complete C module is downloadable: [stack_byte_c.c](/stack_byte_c.c).
+
+### Declare the output protocol
+
+```c
+static const char *inputs[] = {"logic", NULL};
+static const char *outputs[] = {"stack_byte", NULL};
+```
+
+Connect them in the `C_DECODER_DEFINE` description:
+
+```c
+.inputs = inputs, .num_inputs = 1,
+.outputs = outputs, .num_outputs = 1,
+```
+
+### Store the output IDs
+
+```c
+typedef struct {
+    int out_ann, out_proto;
+} byte_state;
+
+static void start(struct srd_decoder_inst *di)
+{
+    byte_state *s = c_decoder_get_private(di);
+    if (!s) return;
+    s->out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "stack_byte");
+    s->out_proto = c_reg_out(di, SRD_OUTPUT_PROTO, "stack_byte");
+}
+```
+
+`reset` allocates or reuses `byte_state` and initializes both output IDs to -1; `destroy` frees the instance state.
+
+### Implement raw sampling and protocol output
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    byte_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0 || s->out_proto < 0) return;
+    while (1) {
+        unsigned value = 0;
+        uint64_t ss = 0;
+        for (int i = 0; i < 8; ++i) {
+            if (c_wait(di, CW_R(0), CW_END) != SRD_OK) return;
+            if (!i) ss = di_samplenum(di);
+            value = (value << 1) | c_pin(di, 1);
+        }
+        uint64_t es = di_samplenum(di);
+        char text[16];
+        snprintf(text, sizeof(text), "0x%02X", value);
+        c_put(di, ss, es, s->out_ann, 0, text);
+        c_proto(di, ss, es, s->out_proto, "BYTE", C_U8(value), C_END);
+    }
+}
+```
+
+`C_U8` builds a typed 8-bit field and `C_END` terminates the variadic list. The command, field order, and types of `c_proto` form the interface shared by both layers.
+
+## 5. C: define the upper-layer receiver
+
+Complete file: [stack_word_c.c](/stack_word_c.c).
+
+### Declare the input and instance state
+
+```c
+static const char *inputs[] = {"stack_byte", NULL};
+
+typedef struct {
+    int out_ann;
+    int have_first;
+    uint8_t first;
+    uint64_t ss;
+} word_state;
+```
+
+The upper layer declares no physical channels. Clear `have_first` in `reset`, register the annotation output in `start`, and free the state in `destroy`. Keep `have_first` separate from `first` so a valid byte of 0 is not mistaken for an empty state.
+
+### Receiving protocol events
+
+```c
+static void decode_upper(struct srd_decoder_inst *di,
+                         uint64_t ss, uint64_t es, const char *cmd,
+                         const c_field *fields, int n_fields)
+{
+    word_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0 || !cmd || strcmp(cmd, "BYTE") != 0)
+        return;
+    if (!fields || n_fields != 1 || fields[0].type != C_FIELD_U8)
+        return;
+
+    uint8_t value = fields[0].u8;
+    if (!s->have_first) {
+        s->first = value;
+        s->ss = ss;
+        s->have_first = 1;
+        return;
+    }
+
+    unsigned word = ((unsigned)s->first << 8) | value;
+    char text[32];
+    snprintf(text, sizeof(text), "Word: 0x%04X", word);
+    c_put(di, s->ss, es, s->out_ann, 0, text);
+    s->have_first = 0;
+}
+```
+
+The receiver checks the command, field count, and types first, then reads the union member. Do not keep the field pointer for a later callback; this example stores only the value.
+
+### Register the upper-layer callback
+
+```c
+C_DECODER_DEFINE(stack_word,
+    .id = "stack_word_c", .name = "Stack word (C)",
+    .longname = "Stack word consumer (C)", .desc = "Combine byte events.",
+    .license = "gplv2+",
+    .inputs = inputs, .num_inputs = 1,
+    .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 1,
+    .annotation_rows = rows, .num_annotation_rows = 1,
+    .state_size = sizeof(word_state),
+    .reset = reset, .start = start,
+    .decode_upper = decode_upper, .destroy = destroy
+)
+```
+
+Here `decode_upper` is set instead of the raw sampling entry `decode`. `labels`, `rows`, `tags`, and the lifecycle functions are all defined in the complete downloadable files.
+
+## 6. Connecting the two layers in PXView
+
+Python: extract the ZIP and import the `stack_byte` and `stack_word` directories separately. C: build both modules as described in the [C Decoder Quick Start](/en/docs/decoders/c-decoder) and put them in the C decoder search directory.
+
+In the protocol decoder panel, add the lower layer and map CLK and DATA; then select the upper layer "Stack word" through protocol stacking. The upper layer does not need physical channels bound. If the UI creates the lower-layer dependency automatically from the upper layer, confirm that the selected lower layer is this example's Stack byte.
+
+At runtime you should see the lower-layer byte annotations and the upper-layer Word annotation. For the two languages, prefer Python→Python and C→C combinations respectively.
+
+## 7. Running the two-layer test without hardware
+
+Extract the Python ZIP into a separate directory LESSONS and put both C sources and the test script in that directory as well.
+
+```bash
+LESSONS=/path/to/lessons
+python "$LESSONS/stack_lesson_test.py"
+PY_DECODERS_PATH="$LESSONS" ./build.dir/decoder_test.exe \
+  -d stack_word -t "$LESSONS/stack_case" --python
+```
+
+In the test configuration the main decoder is the topmost layer, and the `stack` list enumerates the preceding layers from bottom to top:
+
+```json
+{
+  "decoder": "stack_word",
+  "samplerate": 1000000,
+  "num_channels": 2,
+  "sample_count": 260,
+  "channels": {},
+  "stack": [
+    {"id": "stack_byte", "channels": {"clk": 0, "data": 1}}
+  ]
+}
+```
+
+Build and test the C versions in a Windows UCRT64 Bash:
+
+```bash
+python "$LESSONS/stack_lesson_test.py" --c
+mkdir -p "$LESSONS/c_modules"
+for id in stack_byte_c stack_word_c; do
+  gcc -std=c11 -shared -DSRD_C_DECODER_DLL \
+    -Ilibsigrokdecode -Icommon \
+    "$LESSONS/$id.c" libsigrokdecode/c_decoder_api.c \
+    -o "$LESSONS/c_modules/lib$id.dll" $(pkg-config --cflags --libs glib-2.0)
+done
+C_DECODERS_PATH="$LESSONS/c_modules" ./build.dir/decoder_test.exe \
+  -d stack_word_c -t "$LESSONS/stack_case_c"
+```
+
+Both versions pass, and 260 samples produce four annotations:
+
+| Layer | Start | End | Text |
+| --- | --- | --- | --- |
+| Lower | 15 | 85 | 0x12 |
+| Lower | 95 | 165 | 0x34 |
+| Upper | 15 | 165 | Word: 0x1234 |
+| Lower | 175 | 245 | 0x56 |
+
+The third byte has no partner, so the upper layer emits no second Word.
+
+## 8. Can Python and C be stacked together?
+
+| Lower → upper | Current engine |
+| --- | --- |
+| Python → Python | Supported |
+| C → C | Supported |
+| Python → C | Bridges Python objects to C fields; the actual field types must match |
+| C → Python | Not supported; `srd_inst_stack` rejects the connection |
+
+For Python→C, do not assume an ordinary Python int is always converted to `C_FIELD_U8`; receive and validate the range according to the bridging rules. The teaching tests above target same-language stacking.
+
+## 9. Extending to real I²C devices
+
+The I²C lower layer in the repository provides events such as START, START REPEAT, ADDRESS READ, ADDRESS WRITE, DATA READ, DATA WRITE, ACK, NACK, and STOP. An upper layer does not have to recognize the SCL/SDA waveform again; it only maintains the device address, register, and data state.
+
+For example, when reading a temperature device at address 0x48, test the address event first and then interpret the data according to the device manual. Different devices share the same I²C lower layer while each upper layer keeps its own protocol state.
+
+Source references: `libsigrokdecode/decoders/i2c/pd.py`, `decoders/lm75/pd.py`, `c_decoders/i2c_c.c`, `c_decoders/lm75_c.c`, and `srd_inst_stack` in `instance.c`.
+
+## 10. Common mistakes and exercises
+
+- The upper layer shows nothing: check the lower/upper `inputs`/`outputs` strings, the event name, the field types, and the output registration.
+- The upper layer re-reads the logic waveform: use Python's `decode(self, ss, es, data)` or C's `decode_upper`.
+- Wrong annotation position: store the start of the first field and use the end of the last field.
+- Frame boundaries chaining incorrectly: add FRAME_START / FRAME_END events and clear incomplete state at the boundary.
+
+Exercise: add FRAME_START and FRAME_END to the lower layer so the upper layer only combines bytes within one frame. Then add a third layer that emits the upper layer's Word as a structured event, producing a three-layer stack.

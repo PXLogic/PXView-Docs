@@ -3,7 +3,7 @@ import { createFromSource } from 'fumadocs-core/search/server';
 
 export const revalidate = false;
 
-export const { staticGET: GET } = createFromSource(source, {
-  // https://docs.orama.com/docs/orama-js/supported-languages
-  language: 'english',
-});
+// The default tokenizer is `multilingual`, which indexes Chinese and English in
+// one database. Locale filtering is enabled automatically because the loader is
+// configured with i18n, so `?locale=en` returns English pages only.
+export const { staticGET: GET } = createFromSource(source);

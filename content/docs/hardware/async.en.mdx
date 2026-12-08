@@ -1,0 +1,55 @@
+---
+title: Asynchronous Transfers and Triggering
+description: Build continuous acquisition, data callbacks, and a correct shutdown sequence.
+---
+
+## The asynchronous transfer model
+
+`libusb_alloc_transfer` creates a transfer object, `libusb_fill_bulk_transfer` fills in the endpoint, buffer, callback, and timeout, and `libusb_submit_transfer` submits the request. The event loop is responsible for dispatching transfer completion callbacks.
+
+The multi-transfer pipeline in `fx2lafw/protocol.c` is the canonical reference; CH32H417 splits USB transfer management out into `ch32_usb.c`.
+
+```c
+/* Submission snippet for a single transfer slot; buf and context are owned by the capture context. */
+struct libusb_transfer *t = libusb_alloc_transfer(0);
+if (!t)
+    return SR_ERR_MALLOC;
+libusb_fill_bulk_transfer(t, handle, endpoint, buf, capacity,
+    receive_transfer, context, timeout_ms);
+if (libusb_submit_transfer(t) != LIBUSB_SUCCESS) {
+    libusb_free_transfer(t);
+    return SR_ERR;
+}
+```
+
+In the callback, use `transfer->status` to distinguish completion, cancellation, timeout, unplug, and other errors. After completion, process only `actual_length` bytes and resubmit when the running state allows it. Never resubmit in a terminating state.
+
+## Stopping a capture
+
+Stopping does not mean immediately freeing every transfer. The correct order is: mark the stop, cancel the submitted requests, keep processing cancellation completion callbacks, confirm that all in-flight requests have exited, then free the transfers and buffers, remove the session event source, and send END.
+
+`libusb_cancel_transfer` is asynchronous. After the cancel request returns, the buffer may still be accessed by a callback. Unplugging, partially failed submissions, and a user-initiated stop should all follow the same resource cleanup path.
+
+## Event handling and threads
+
+Use the event integration path already provided by the driver, such as `usb_source_add`, or the libusb event thread in the driver concerned. Do not casually create additional event loops for the same context, and do not block inside a completion callback waiting for that same callback to exit.
+
+Runtime state, transfer counts, and stop requests shared across threads need a consistent synchronization mechanism. CH32H417 uses a state-check callback to hand stop requests raised by other threads over to the session path.
+
+## Software and hardware triggering
+
+Software triggering examines the sample data for high/low levels or edges. The demo driver uses `sr_session_trigger_get` and `soft_trigger_logic_new` to create the software trigger state. With hardware triggering, the firmware performs the match and the driver reads the actual trigger position.
+
+| Term | Meaning |
+| --- | --- |
+| Pre-trigger | Samples retained before the trigger occurs |
+| Trigger position | Sample index of the trigger within the capture record |
+| Post-trigger | Samples captured after the trigger |
+
+The trigger notification must agree with the position in the actual data; the arrival time of a USB callback is not the hardware trigger time.
+
+## Bandwidth estimate
+
+For uncompressed fixed 16-channel data at 100 MSa/s, the theoretical data rate is 100,000,000 × 2 = 200 MB/s, excluding USB overhead. The sample rate and the number of enabled channels together determine the transfer requirement; device buffering, data layout, the USB controller, and system scheduling all affect sustained throughput.
+
+When testing, start at a lower rate and then raise the sample rate, channel count, and continuous capture duration step by step, verifying sample integrity with a signal of known period.

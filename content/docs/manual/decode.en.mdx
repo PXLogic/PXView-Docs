@@ -1,0 +1,31 @@
+---
+title: Protocol Decoding
+description: Convert digital waveforms into readable communication data.
+---
+
+## Add a decoder
+
+In the decoding panel on the right, select a protocol matching the signal under test, such as UART, I2C, or SPI.
+
+## UART example
+
+1. Add a UART decoder.
+2. Map the receive signal to the actual acquisition channel.
+3. Set the baud rate and other serial parameters to match the transmitter.
+4. Select ASCII as the display format if needed.
+
+![Protocol decoding settings](/manual/ug25/p37-00.png)
+
+## Inspect results
+
+View the decoding annotations in the waveform area. The example displays the string `PX LOGIC`.
+
+![Decoded results](/manual/ug25/p38-00.png)
+
+![Decoded results](/manual/ug25/p38-02.png)
+
+If the results are incorrect, check the channel mapping, sample rate, threshold, and protocol parameters.
+
+## Develop custom decoders
+
+To support new protocols, port Python decoders, or write native C decoders, see [Protocol Decoder Development](/en/docs/decoders).

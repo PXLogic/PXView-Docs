@@ -1,0 +1,243 @@
+---
+title: Driver Architecture and Device Compatibility
+description: Understand libsigrok, libusb, the PXLogic native driver, and compatible logic analyzers.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+PXView uses libsigrok as its hardware abstraction layer and libusb for USB device communication. Alongside native support for the PXLogic series, it reuses sigrok upstream drivers and integrates drivers for logic analyzers such as Sipeed and CH32H417.
+
+## libsigrok: a unified hardware driver architecture
+
+[libsigrok](https://sigrok.org/wiki/Libsigrok) is the core acquisition library of the sigrok project. It handles device discovery, connection, channel configuration, sampling parameters, acquisition control, and data transfer.
+
+PXView migrated the acquisition layer of the early DSView branch onto the upstream libsigrok 0.6.0 technology base, ported the PXLogic driver into the unified driver system, and performs device operations through the standard `sr_*` interfaces. The DeviceAgent in PXView Core encapsulates device access, so the desktop UI and the automation interfaces share the same core acquisition capabilities.
+
+<Mermaid chart={`flowchart TD
+    A["Desktop UI / CLI / Python / MCP"] --> B["PXView Core"]
+    B --> C["DeviceAgent: unified device control"]
+    C --> D["libsigrok: discovery and acquisition"]
+    D --> E["PXLogic native driver"]
+    D --> F["Third-party logic analyzer drivers"]
+    D --> G["Demo virtual device"]
+    E --> H["libusb"]
+    F --> H
+    H --> I["USB logic analyzer"]
+    D --> J["Acquired data"]
+    J --> K["Waveform display, measurements, protocol decoding"]
+`} />
+
+Each driver handles its device's own communication protocol, configuration commands, and data format, and converts the acquisition results into libsigrok's unified data stream. PXView does not need to reimplement the whole waveform display and decoding UI for every logic analyzer.
+
+## libusb: cross-platform USB communication
+
+[libusb](https://libusb.info/) is a cross-platform user-mode USB communication library. For device drivers that use it, its main responsibilities are enumerating USB devices, reading device descriptors, opening devices and claiming interfaces, submitting control and data transfer requests, and handling asynchronous transfer completion events.
+
+High-speed logic analyzers need to receive large amounts of sample data continuously. A driver can keep submitting requests through an asynchronous transfer queue, process data in the completion callback, and resubmit transfers to reduce gaps in acquisition. The actual bandwidth depends on the device, the USB controller, the channel configuration, and the system environment.
+
+### Windows: PXView's customized libusb
+
+The Windows build uses the `event-abstraction-v4` branch of [PXLogic/libusb](https://github.com/PXLogic/libusb). That branch is based on the 1.0.20-rc3 sources and integrates Windows event abstraction, hotplug, and RAW_IO control. It is not a drop-in replacement for the stock system libusb: on Windows, PXView prefers to build it as a static library and link it into libsigrok.
+
+#### Native event mechanism
+
+Traditional libsigrok USB event sources rely on `libusb_get_pollfds()` to obtain event descriptors, but a plain Windows WinUSB backend cannot provide POSIX file descriptors the way Linux does. That affects capture drivers depending on this mechanism. PXView's customized branch uses Windows HANDLEs, `WaitForMultipleObjects()`, native events, and waitable timers to handle transfer completion and timeouts, resolving streaming capture failures in the old integration path (including the 24 MHz capture failure recorded in the project's build notes).
+
+#### RAW_IO and high-speed acquisition
+
+PXView's customized Windows libusb initializes `raw_io_default` to 1 when opening a device and enables RAW_IO for Bulk IN endpoints in `libusb_claim_interface()` through `winusbx_configure_endpoints()`. This default exists to stay compatible with libsigrok's native streaming drivers, especially fx2lafw (Cypress FX2LP-series logic analyzers), whose multi-transfer parallel acquisition pipeline depends directly on RAW_IO.
+
+RAW_IO allows several outstanding ReadPipe requests on the same endpoint at once, reducing transfer gaps in high-speed streaming acquisition. fx2lafw simply keeps the default-enabled policy, submits multiple asynchronous Bulk IN requests to the capture endpoint, and processes the data in completion callbacks.
+
+**The PXLogic native driver, by contrast, must disable RAW_IO before claiming the interface.** This follows from PXLogic's own USB communication protocol:
+
+1. Register access uses 16-byte Bulk transfers over the 0x01/0x81/0x04/0x84 endpoints. RAW_IO requires the read buffer length to be an integer multiple of the endpoint's maximum packet size, and the maximum Bulk packet size is 1024 bytes for USB 3.0 and 512 bytes for USB 2.0 High-Speed, so a 16-byte read cannot satisfy the requirement.
+2. Switching RAW_IO from enabled to disabled after claiming the interface has WinUSB compatibility problems: even if `SetPipePolicy` returns success, a subsequent ReadPipe may still return `ERROR_INVALID_FUNCTION` (error code 1). PXLogic therefore disables RAW_IO from the outset and avoids that state transition.
+3. RAW_IO increases the risk of the device entering a Recovery state when the USB 3.0 link encounters errors. With RAW_IO disabled, PXLogic submits four concurrent asynchronous transfers on capture endpoint 0x82, keeps throughput up with aligned BUFSIZE buffers, and improves link fault tolerance by using WinUSB's default read scheduling.
+
+Both the device scan and the normal device open paths do this before claim:
+
+```c
+#ifdef HAVE_LIBUSB_OS_HANDLE
+libusb_set_raw_io_default(hdl, 0);
+#endif
+```
+
+The scan stage needs to read the `logic_mode` register to identify the exact model; if RAW_IO is not disabled, the 16-byte register read fails and model identification goes wrong. When opening a device normally, the driver applies the same default policy to `usb->devhdl`.
+
+| Driver path | RAW_IO policy | Reason |
+| --- | --- | --- |
+| libsigrok native USB streaming drivers (fx2lafw as the representative) | Enabled by default | The multi-ReadPipe parallel acquisition pipeline depends directly on RAW_IO |
+| PXLogic native driver | Disabled before claim | 16-byte register reads, avoiding the WinUSB policy switch problem and USB 3.0 link Recovery risk |
+
+The customized `libusb_set_raw_io_default()` configures the default policy of a device handle before claim, while `libusb_set_raw_io()` changes the policy per endpoint through WinUSB `SetPipePolicy`. This extension belongs to the customized Windows backend; Linux and macOS do not use WinUSB RAW_IO.
+
+The implementation lives in `libusb/libusb/core.c`, `libusb/libusb/os/windows_usb.c`, `libsigrok/src/hardware/fx2lafw/protocol.c`, and `libsigrok/src/hardware/pxlogic/pxlogic.c`.
+
+#### Windows hotplug
+
+`windows_hotplug.c` uses a hidden window to receive Windows USB device interface notifications, re-enumerates and matches device paths when a device is inserted or removed, and dispatches arrival or departure events to libusb clients. The customized implementation also handles differences in device path prefixes and provides a log callback so PXView can record the hotplug process.
+
+Windows still needs a system USB driver suitable for the device, such as WinUSB; libusb is a user-mode communication library, not a kernel device driver. Use the PXView installer and the driver installation instructions for the device concerned, and avoid replacing the drivers of unrelated USB devices.
+
+| Source location | Responsibility |
+| --- | --- |
+| libusb/libusb/os/events_windows.c | HANDLE event waiting and timers |
+| libusb/libusb/os/windows_usb.c | Windows USB backend and endpoint policy |
+| libusb/libusb/os/windows_hotplug.c | USB plug notifications and device matching |
+| libusb/libusb/libusb.h | RAW_IO extension interface |
+| libusb/CMakeLists.txt | Windows static library build |
+
+### Linux: system libusb and udev
+
+Linux uses the libusb-1.0 supplied by the distribution rather than the Windows-specific branch. USB data transfer goes through kernel interfaces such as Linux usbfs, and device discovery and hotplug depend on the system backend (usually udev, though this can vary with the libusb build configuration).
+
+On Linux, a USB device usually corresponds to a device node under `/dev/bus/usb`. Even when `lsusb` can identify the instrument, a regular user may be unable to open the device because of insufficient node permissions. udev applies rules when a device is inserted or changes state to set permissions, group ownership, and access tags, so PXView does not need to run as root permanently.
+
+#### udev rules installed by PXView
+
+| File | Purpose |
+| --- | --- |
+| 60-px.rules | PXView's own rules, matching USB vendor IDs 2a0e, 1a86, and 16c0, currently setting MODE="0666" |
+| 60-libsigrok.rules | Identifies upstream devices by vendor and product ID and sets ID_SIGROK=1 |
+| 61-libsigrok-plugdev.rules | Sets MODE="660" and GROUP="plugdev" on tagged devices |
+| 61-libsigrok-uaccess.rules | Adds the uaccess tag to tagged devices so mechanisms such as systemd-logind grant access to the currently logged-in local user |
+
+60-px.rules matches at vendor level, which is fairly broad, and 0666 lets all users on the machine read and write matching device nodes. In multi-user or managed environments an administrator can narrow the rules to the actual VID/PID and use 0660 with a dedicated group, or a uaccess policy.
+
+#### Using the official Linux installer
+
+PXView's .run installer installs the udev rules shipped with the package, preferring `/usr/lib/udev/rules.d`, then `/lib/udev/rules.d`, and otherwise `/etc/udev/rules.d`. The installer reloads the rules, triggers device events, and creates the plugdev group when necessary; when installed through sudo it also tries to add the user who started the installation to that group.
+
+After installation, unplug and replug the logic analyzer. If the group membership changed, log out and log back in. For everyday use, start PXView directly as a regular user.
+
+#### Installing the rules manually
+
+If you run from source or use a portable build without the system rules, run the following from the PXView source root:
+
+```bash
+sudo install -m 644 PXView/px.rules /etc/udev/rules.d/60-px.rules
+sudo install -m 644 libsigrok/contrib/60-libsigrok.rules /etc/udev/rules.d/
+sudo install -m 644 libsigrok/contrib/61-libsigrok-uaccess.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+```
+
+For environments that use the plugdev group, you can also install the matching rule:
+
+```bash
+getent group plugdev || sudo groupadd plugdev
+sudo install -m 644 libsigrok/contrib/61-libsigrok-plugdev.rules /etc/udev/rules.d/
+sudo usermod -aG plugdev "$USER"
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=usb
+```
+
+Replug the device and log in again after changing group membership. Before installing manually, check whether the distribution already ships a rule with the same name, so you do not overwrite an administrator's custom configuration.
+
+#### Troubleshooting Linux device detection
+
+```bash
+lsusb
+lsusb -t
+id
+```
+
+`lsusb` checks whether the system has enumerated the device; `lsusb -t` checks the USB topology and link speed; `id` checks the groups of the current login session. Using the Bus and Device numbers shown by `lsusb`, inspect the device node further (the numbers below are examples only):
+
+```bash
+ls -l /dev/bus/usb/001/005
+udevadm info --query=property --name=/dev/bus/usb/001/005
+```
+
+If the system enumerates the device but PXView cannot open it, check the udev rules, node permissions, whether the device is in use, and the required firmware. If `lsusb` itself cannot find the device, check the cable, USB port, power, and connection state first.
+
+### How USB implementations differ by platform
+
+| Item | Windows | Linux |
+| --- | --- | --- |
+| libusb source | PXView customized submodule | System libusb-1.0 |
+| USB backend | Windows USB / WinUSB, etc. | Linux usbfs |
+| Event handling | HANDLEs and native wait mechanisms | POSIX event mechanisms |
+| Hotplug | Windows device notifications | System USB hotplug events |
+| Access permissions | The Windows driver matching the device | udev, groups, and device node permissions |
+| RAW_IO | Controlled by the customized interface as each driver requires | Does not use the WinUSB RAW_IO policy |
+
+macOS likewise uses the libusb supplied by the system or package manager, accessing devices through its Darwin USB backend, and does not use Linux udev rules.
+
+## Natively supported PXLogic devices
+
+| Device | Channels |
+| --- | --- |
+| PX-Logic 32 | 32 |
+| PX-Logic 16 Pro | 16 |
+| PX-Logic 16 Plus | 16 |
+| PX-Logic 16 Base | 16 |
+| Demo | Virtual device, no hardware connection required |
+
+The PXLogic native driver provides sampling configuration, Buffer / Stream capture, hardware triggering, and dedicated options that match each device's capabilities.
+
+## CH32H417 and WeAct Studio
+
+PXView integrates the `wch-ch32h417` driver, and its device identification table includes the CH32H417 Logic Analyzer and the WeAct Studio Logic Analyzer V2.
+
+The driver replaced the original CH375DLL-specific communication path with libusb, identifies devices from USB descriptors, reads the serial number, and receives capture data through an asynchronous transfer queue. It recognizes the separate product IDs used for USB 2.0 and USB 3.0 enumeration.
+
+| Device | Logic channel capability declared by the driver |
+| --- | --- |
+| CH32H417 Logic Analyzer | 16 channels |
+| WeAct Studio Logic Analyzer V2 | 16 channels |
+
+The driver provides configuration for sample rate, channel count, and capture sample count. Its logic sample-rate table lists up to 200 MHz under USB 3.0, and under USB 2.0 up to 20 MHz with 16 channels and 40 MHz with 8 channels; the options actually selectable are those shown by the software after connecting the device. Capabilities may differ between firmware and hardware versions.
+
+## The Sipeed SLogic series
+
+PXView integrates the `sipeed-slogic-analyzer` driver, whose source contains sample-rate and channel configuration for the SLogic Combo 8 and SLogic 16U3.
+
+| Device | Channel configuration |
+| --- | --- |
+| SLogic Combo 8 | 2 / 4 / 8 channels |
+| SLogic 16U3 | 4 / 8 / 16 channels |
+
+The SLogic driver uses libusb event handling and data transfer mechanisms and limits the sample rate according to the channel count. The SLogic 16U3's sample-rate ceilings differ between Windows and other platforms, so rely on the parameters the software actually offers.
+
+## Other compatible logic analyzers
+
+The following are representative logic analyzer drivers included in the PXView repository. Some devices need additional firmware or system drivers.
+
+| Device or series | libsigrok driver |
+| --- | --- |
+| DreamSourceLab DSLogic | dreamsourcelab-dslogic |
+| Saleae Logic / Cypress FX2LP compatible devices | fx2lafw |
+| Saleae Logic16 | saleae-logic16 |
+| Saleae Logic Pro 16 | saleae-logic-pro |
+| ASIX SIGMA / SIGMA2 | asix-sigma |
+| ChronoVu LA8 / LA16 | chronovu-la |
+| Kingst LA2016 | kingst-la2016 |
+| FTDI-compatible logic analyzers | ftdi-la |
+| Hantek 4032L | hantek-4032l |
+| IKALOGIC Scanalogic2 / ScanAPLUS | ikalogic-scanalogic2 / ikalogic-scanaplus |
+| OpenBench Logic Sniffer | openbench-logic-sniffer |
+| PIPISTRELLO OLS | pipistrello-ols |
+| ZEROPLUS Logic Cube | zeroplus-logic-cube |
+| Raspberry Pi Pico (requires matching firmware) | raspberrypi-pico |
+| GreatFET | greatfet |
+| Sysclk LWLA / SLA5032 | sysclk-lwla / sysclk-sla5032 |
+
+For more upstream device information, see [hardware supported by sigrok](https://sigrok.org/wiki/Supported_hardware).
+
+## How to connect a compatible device
+
+1. Install the system driver or firmware the device requires.
+2. Connect the logic analyzer to the computer and open PXView.
+3. Select the detected device in the device list.
+4. Configure channels, sample rate, and capture length using the options the actual device offers.
+5. Start the capture, observe the result in the waveform area, and add the matching protocol decoder.
+
+Third-party logic analyzers provide basic acquisition through their own drivers; PXLogic-specific triggering, firmware management, and mode configuration do not automatically apply to every device. The drivers enabled by the installer and the device firmware also affect actual compatibility.
+
+For wiring and capture steps, see [Connecting a Device Safely](/en/docs/manual/connection) and [Your First Capture](/en/docs/manual/first-capture).
+
+## Open source projects
+
+Thanks to the open source projects and developers behind libsigrok, libusb, the Sipeed driver, the CH32H417 driver, and others. License and copyright information for each component is available in the corresponding source code.

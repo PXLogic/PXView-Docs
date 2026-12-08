@@ -1,0 +1,30 @@
+---
+title: Threshold Voltage
+description: Understand how digital high and low levels are determined.
+---
+
+## What is threshold voltage?
+
+The threshold is the reference voltage used to determine whether an input signal represents logic 0 or logic 1. Setting it too high or too low can lead to decoding errors.
+
+![Threshold voltage](/manual/ug25/p24-04.png)
+
+## Configure the threshold
+
+Open the device options and set the threshold based on the actual high and low signal levels, electrical standard, and supported device range.
+
+![Threshold settings](/manual/ug25/p25-00.png)
+
+![Threshold settings](/manual/ug25/p25-03.png)
+
+The following values illustrate common signal-level settings. They are not universal recommendations for all devices or logic standards.
+
+| Nominal signal level | Example threshold |
+|---|---:|
+| 5 V | 3.0 V |
+| 3.3 V | 2.0 V |
+| 2.5 V | 1.5 V |
+| 1.8 V | 1.1 V |
+| 1.0 V | 0.6 V |
+
+The threshold setting does not determine the maximum permissible input voltage and cannot protect the device against overvoltage.

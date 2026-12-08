@@ -1,0 +1,311 @@
+---
+title: Themes and Appearance
+description: Choose built-in themes, customize interface and waveform colors, adjust font sizes, and manage theme presets.
+---
+
+PXView's theme system lets you independently customize interface colors, logic channel palettes, protocol decoding annotations, and font sizes in different areas. Start with a built-in theme and adjust it to your preferences.
+
+## Open theme settings
+
+At the top of the main interface, choose Options (the gear icon) under Settings to open the settings dialog, then select Style on the left.
+
+The top of the Style page contains theme preset selection and management buttons. Parameter categories are on the left, and the editor for the selected category is on the right. The bottom provides the picker tool, JSON editing, import, export, and reset actions.
+
+![PXView Style settings dialog](/screenshots/theme/overview.png)
+
+*The top contains theme preset management; the left lists style and parameter categories; the right provides color and other parameter editors; the bottom includes the picker tool, Edit JSON Source, Import, Export, Reset All, and Apply buttons.*
+
+## Choose a built-in theme
+
+Select the desired theme from the preset dropdown to preview the interface. Once satisfied, click Apply or OK.
+
+| Theme | Style |
+|---|---|
+| Dark | Dark |
+| Light | Light |
+| Atom One Dark | Atom dark style |
+| Ayu Light | Ayu light style |
+| Dark (Colored Cards) | Dark with colored cards |
+| Light (Colored Cards) | Light with colored cards |
+
+Custom indicates a customized editing state, not an additional built-in theme. Editing an individual parameter switches the dropdown to Custom.
+
+## Customize colors
+
+1. Select the style category you want to adjust on the left.
+2. Click the parameter's color value button on the right and select a color in the color picker.
+3. Click Apply to preview the changes throughout the application, or OK to save and close the dialog.
+
+Colors use hexadecimal notation, such as `#5B8DEF`. For transparency, use Qt's `#AARRGGBB` format, where the first two digits specify alpha (00 is fully transparent and FF is fully opaque).
+
+Start with the background, body text, and accent colors to ensure sufficient contrast for text and waveforms, then refine the remaining details.
+
+## Waveform and decoder colors
+
+The logic channel category contains eight logic channel palette parameters and a default channel height. These settings change the theme-level palette rather than a specific individual channel. Change an individual channel's color using the context menu described in [Channel Settings](/en/docs/manual/channels).
+
+The decoder colors category contains sixteen decoder channel colors, plus colors for decoding errors and undecoded regions. The decoder annotation category contains sixteen fill colors and their corresponding sixteen outline colors. Ensure that annotation text, fills, and borders remain distinguishable.
+
+## Fonts and font sizes
+
+The typography category lets you independently adjust font sizes for the title bar, toolbar, sidebar, dialogs, channel labels, ruler, decoding text, cursors, and various panels.
+
+Use the format shown by each field. Make small adjustments, click Apply, and check for clipped text or crowded panels. Theme font-size parameters are not global system font-family settings.
+
+## Picker tool
+
+If you are unsure which category controls a particular interface area, use the Picker Tool.
+
+1. Click the picker tool at the bottom of the Style page. The settings dialog temporarily hides.
+2. Click the target widget in the main interface.
+3. The settings dialog reappears and selects the relevant parameter category.
+
+The picker identifies widgets by class name or object name: logic signals map to logic channels; analog or oscilloscope signals map to signal colors; Dock/Panel widgets map to typography; other widgets usually map to global colors. It does not necessarily identify a unique color parameter.
+
+## Edit the JSON source
+
+Click Edit JSON Source. PXView writes all current tokens to `pxview_theme_edit.json` in the system temporary directory and attempts to open it using the associated application.
+
+The file uses a flat JSON object, with all parameter values represented as strings:
+
+```json
+{
+  "@accent": "#5B8DEF",
+  "@bg-base": "#20242B",
+  "@group-card-colored": "true"
+}
+```
+
+This is only an example of the format for a few parameters. Edit the required fields in the actual generated file and preserve the remaining content. After you save valid JSON, the file watcher reads the string parameters and triggers a preview. Click Apply or OK in the settings dialog to save the current theme configuration.
+
+## Save and delete presets
+
+After adjusting a theme, click Save as Preset and enter a name. PXView saves the complete current token set as a user JSON preset and adds it to the theme dropdown.
+
+User presets are stored in the `themes/` folder under the Qt application configuration directory, `QStandardPaths::AppConfigLocation/themes`. The absolute path varies by system and installation.
+
+Select a custom preset and use Delete Preset to delete its file. Built-in presets cannot be deleted. Save different color schemes under distinct names.
+
+## Import and export
+
+Use Export to save the current theme differences to a `.pxstyle` file, and Import to load that format.
+
+```json
+{
+  "version": 1,
+  "style": "dark",
+  "tokens": {
+    "@accent": "#5B8DEF"
+  }
+}
+```
+
+Exports contain only tokens that differ from the default theme loaded when the settings dialog was opened. Import restores that default token set, then overrides known tokens from the file. The current implementation does not automatically change the base theme according to the style field.
+
+When sharing or migrating a difference file, make sure the recipient uses the same base theme. Use a user preset JSON file to preserve the complete token set.
+
+## Apply, cancel, and reset
+
+| Action | Behavior |
+|---|---|
+| Edit colors, text, or Boolean options | Update editing values, awaiting Apply or OK |
+| Select a preset, import, reset, or save external JSON | Trigger an interface preview |
+| Apply | Save changes and refresh the interface, leaving the dialog open |
+| OK | Save changes and close the dialog |
+| Cancel | Restore the token snapshot from when the dialog was opened or the last Apply action |
+| Reset All | Restore default tokens of the base theme loaded when the dialog was opened |
+
+Cancel does not undo changes already saved with Apply, or automatically delete user presets saved separately. When selecting a built-in preset with a theme type, the base light/dark type is saved separately; do not treat Cancel as a complete transaction rollback for every setting.
+
+## How themes work
+
+PXView uses JSON tokens to describe the base theme and user overrides, then applies these variables to QSS templates, related SVG icons, and waveform rendering. Ordinary users do not need to edit QSS files in the installation directory.
+
+## Complete theme parameter reference
+
+The parameter names and types below come from the theme editor's configuration definitions. Hover over a parameter name in the application to view its token identifier.
+
+### Global colors
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Base background | `@bg-base` | Color | `#202020` | `#f8f8f8` |
+| Overlay background | `@bg-overlay` | Color | `#2d2d2d` | `#e8e8e8` |
+| Title bar background | `@titlebar-bg` | Color | `#202020` | `#f8f8f8` |
+| Ribbon background | `@ribbon-bg` | Color | `#2d2d2d` | `#e8e8e8` |
+| Waveform view base background | `@tabview-bg` | Color | `#202020` | `#f8f8f8` |
+| Sidebar background | `@sidebar-bg` | Color | `#202020` | `#f8f8f8` |
+| Status bar background | `@statusbar-bg` | Color | `#202020` | `#f8f8f8` |
+| Floating panel background | `@panel-bg` | Color | `#1a1a1a` | `#f8f8f8` |
+| Waveform group card color | `@group-card-bg` | Color | `#1A1A1A` | `#FAFAFA` |
+| Input background | `@input-bg` | Color | `#1a1a1a` | `#e8e8e8` |
+| Alternating row background | `@alternate-row` | Color | `#393939` | `#f8f8f8` |
+| Table header background | `@header-h-bg` | Color | `#5f5f5f` | `#f8f8f8` |
+| Primary text | `@fg-base` | Color | `#eff0f1` | `#2a2a2a` |
+| Highlighted text | `@fg-bright` | Color | `#ffffff` | `#000000` |
+| Muted text | `@fg-muted` | Color | `#7a7a7a` | `#8a8a8a` |
+| Panel text | `@panel-text` | Color | `#f5f0e5` | `#2a2a2a` |
+| Input border color | `@input-border` | Color | `#393939` | `#cccccc` |
+| Panel border color | `@border-strong` | Color | `#37373b` | `#d5d5d5` |
+| Colored group cards | `@group-card-colored` | Boolean | `false` | `false` |
+
+### Accent and status
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Primary accent | `@accent` | Color | `#528bff` | `#528bff` |
+| Sidebar icon accent | `@sidebar-accent` | Color | `#528bff` | `#528bff` |
+| Unselected title bar icon | `@titlebar-icon-color` | Color | `#E0E0E0` | `#424242` |
+| Title bar icon accent | `@titlebar-icon-accent` | Color | `#528bff` | `#528bff` |
+| Title bar text color | `@titlebar-text-color` | Color | `#eff0f1` | `#2a2a2a` |
+| Unselected sidebar icon | `@sidebar-icon-color` | Color | `#E0E0E0` | `#424242` |
+| Sidebar text color | `@sidebar-text-color` | Color | `#A0A0B0` | `#707080` |
+| Danger / warning color | `@danger` | Color | `#c42b1c` | `#c42b1c` |
+| Danger hover | `@danger-hover` | Color | `#d43d2e` | `#d43d2e` |
+| Danger pressed | `@danger-pressed` | Color | `#b22218` | `#b22218` |
+| Status: OK | `@dock-status-ok` | Color | `#4ec9b0` | `#008000` |
+| Status: error | `@dock-status-error` | Color | `#f44747` | `#cc0000` |
+| Icon accent | `@icon-accent` | Color | `#528bff` | `#528bff` |
+| Special icon color | `@icon-special` | Color | `#528bff` | `#528bff` |
+| Icon foreground | `@icon-foreground` | Color | `#999999` | `#666666` |
+
+### Interaction
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Scrollbar | `@scrollbar` | Color | `#555555` | `#808080` |
+| Scrollbar hover | `@scrollbar-hover` | Color | `#808080` | `#555555` |
+| Tab hover | `@tab-hover` | Color | `#14ffffff` | `#14000000` |
+| Tool button hover | `@toolbtn-hover` | Color | `#353535` | `#e0e0e0` |
+| Window button hover | `@winbtn-hover` | Color | `#1fffffff` | `#0d000000` |
+| Window button pressed | `@winbtn-pressed` | Color | `#0fffffff` | `#08000000` |
+| Flat button hover | `@flat-hover-bg` | Color | `#528bff` | `#528bff` |
+| Flat button hover text | `@flat-hover-fg` | Color | `#ffffff` | `#ffffff` |
+| Checked button | `@btn-checked-mid` | Color | `#737373` | `#a3a3a3` |
+
+### Sliders and progress
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Slider track | `@slider-groove` | Color | `#808080` | `#808080` |
+| Inactive slider | `@slider-inactive` | Color | `#5f5f5f` | `#808080` |
+| Disabled slider | `@slider-disabled` | Color | `#76797c` | `#b4b4b4` |
+| Progress track | `@progress-track` | Color | `#626568` | `#babec2` |
+
+### Widgets
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Active combo box | `@combo-active` | Color | `#626873` | `#e0e0e0` |
+| Combo box selection | `@combo-selection` | Color | `#528bff` | `#528bff` |
+| Combo box highlight | `@combo-highlight` | Color | `#4a4a4a` | `#4a4a4a` |
+| Dock grid lines | `@dock-gridline` | Color | `#3f3f46` | `#d0d0d0` |
+| Dock section title text | `@dock-section-title-fg` | Color | `#eff0f1` | `#2a2a2a` |
+| Table grid lines | `@gridline` | Color | `#6c6c6c` | `#2a2a2a` |
+| Search input label | `@search-input-label` | Color | `#aaaaaa` | `#8a8a8a` |
+
+### Analog and general-purpose channels
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Analog channel 1 | `@signal-red` | Color | `#D50F25` | `#D50F25` |
+| Analog channel 2 | `@signal-orange` | Color | `#EEB211` | `#EEB211` |
+| Analog channel 3 | `@signal-blue` | Color | `#1185D1` | `#1185D1` |
+| Analog channel 4 | `@signal-green` | Color | `#009925` | `#009925` |
+| Analog channel 5 | `@signal-purple` | Color | `#6D329C` | `#6D329C` |
+| Light blue signal | `@signal-light-blue` | Color | `#c81185d1` | `#c81185d1` |
+| Light red signal | `@signal-light-red` | Color | `#c8d50f25` | `#c8d50f25` |
+| Warning red | `@warn-red` | Color | `#c8ff0000` | `#c8ff0000` |
+
+### Logic channels
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Logic channel 0 | `@logic-channel-0` | Color | `#75507B` | `#75507B` |
+| Logic channel 1 | `@logic-channel-1` | Color | `#3465A4` | `#3465A4` |
+| Logic channel 2 | `@logic-channel-2` | Color | `#73D216` | `#73D216` |
+| Logic channel 3 | `@logic-channel-3` | Color | `#EDD400` | `#EDD400` |
+| Logic channel 4 | `@logic-channel-4` | Color | `#F57900` | `#F57900` |
+| Logic channel 5 | `@logic-channel-5` | Color | `#CC0000` | `#CC0000` |
+| Logic channel 6 | `@logic-channel-6` | Color | `#8F5202` | `#8F5202` |
+| Logic channel 7 | `@logic-channel-7` | Color | `#505050` | `#505050` |
+| Default height for new channels | `@logic-channel-height` | Size | `24` | `24` |
+
+### Decoder colors
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Channel 0 | `@decoder-channel-0` | Color | `#ef2929` | `#ef2929` |
+| Channel 1 | `@decoder-channel-1` | Color | `#f66a32` | `#f66a32` |
+| Channel 2 | `@decoder-channel-2` | Color | `#fcae3e` | `#fcae3e` |
+| Channel 3 | `@decoder-channel-3` | Color | `#fbca47` | `#fbca47` |
+| Channel 4 | `@decoder-channel-4` | Color | `#fce94f` | `#fce94f` |
+| Channel 5 | `@decoder-channel-5` | Color | `#cdf040` | `#cdf040` |
+| Channel 6 | `@decoder-channel-6` | Color | `#8ae234` | `#8ae234` |
+| Channel 7 | `@decoder-channel-7` | Color | `#4edc44` | `#4edc44` |
+| Channel 8 | `@decoder-channel-8` | Color | `#55d795` | `#55d795` |
+| Channel 9 | `@decoder-channel-9` | Color | `#64d1d2` | `#64d1d2` |
+| Channel 10 | `@decoder-channel-10` | Color | `#729fcf` | `#729fcf` |
+| Channel 11 | `@decoder-channel-11` | Color | `#d476c4` | `#d476c4` |
+| Channel 12 | `@decoder-channel-12` | Color | `#9d79b9` | `#9d79b9` |
+| Channel 13 | `@decoder-channel-13` | Color | `#ad7fa8` | `#ad7fa8` |
+| Channel 14 | `@decoder-channel-14` | Color | `#c2a3cb` | `#c2a3cb` |
+| Channel 15 | `@decoder-channel-15` | Color | `#d6c4df` | `#d6c4df` |
+| Decoder error background | `@decoder-error-bg` | Color | `#b22222` | `#b22222` |
+| Undecoded background | `@decoder-no-decode` | Color | `#888a85` | `#888a85` |
+
+### Decoder annotation colors
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Annotation fill 0 | `@decoder-ann-0` | Color | `#ef2929` | `#ef2929` |
+| Annotation fill 1 | `@decoder-ann-1` | Color | `#f66a32` | `#f66a32` |
+| Annotation fill 2 | `@decoder-ann-2` | Color | `#fcae3e` | `#fcae3e` |
+| Annotation fill 3 | `@decoder-ann-3` | Color | `#fbca47` | `#fbca47` |
+| Annotation fill 4 | `@decoder-ann-4` | Color | `#fce94f` | `#fce94f` |
+| Annotation fill 5 | `@decoder-ann-5` | Color | `#cdf040` | `#cdf040` |
+| Annotation fill 6 | `@decoder-ann-6` | Color | `#8ae234` | `#8ae234` |
+| Annotation fill 7 | `@decoder-ann-7` | Color | `#4edc44` | `#4edc44` |
+| Annotation fill 8 | `@decoder-ann-8` | Color | `#55d795` | `#55d795` |
+| Annotation fill 9 | `@decoder-ann-9` | Color | `#64d1d2` | `#64d1d2` |
+| Annotation fill 10 | `@decoder-ann-10` | Color | `#729fcf` | `#729fcf` |
+| Annotation fill 11 | `@decoder-ann-11` | Color | `#d476c4` | `#d476c4` |
+| Annotation fill 12 | `@decoder-ann-12` | Color | `#9d79b9` | `#9d79b9` |
+| Annotation fill 13 | `@decoder-ann-13` | Color | `#ad7fa8` | `#ad7fa8` |
+| Annotation fill 14 | `@decoder-ann-14` | Color | `#c2a3cb` | `#c2a3cb` |
+| Annotation fill 15 | `@decoder-ann-15` | Color | `#d6c4df` | `#d6c4df` |
+| Annotation outline 0 | `@decoder-ann-outline-0` | Color | `#771414` | `#771414` |
+| Annotation outline 1 | `@decoder-ann-outline-1` | Color | `#7b3519` | `#7b3519` |
+| Annotation outline 2 | `@decoder-ann-outline-2` | Color | `#7e571f` | `#7e571f` |
+| Annotation outline 3 | `@decoder-ann-outline-3` | Color | `#7d6523` | `#7d6523` |
+| Annotation outline 4 | `@decoder-ann-outline-4` | Color | `#7e7427` | `#7e7427` |
+| Annotation outline 5 | `@decoder-ann-outline-5` | Color | `#667820` | `#667820` |
+| Annotation outline 6 | `@decoder-ann-outline-6` | Color | `#45711a` | `#45711a` |
+| Annotation outline 7 | `@decoder-ann-outline-7` | Color | `#276e22` | `#276e22` |
+| Annotation outline 8 | `@decoder-ann-outline-8` | Color | `#2a6b4a` | `#2a6b4a` |
+| Annotation outline 9 | `@decoder-ann-outline-9` | Color | `#326869` | `#326869` |
+| Annotation outline 10 | `@decoder-ann-outline-10` | Color | `#394f67` | `#394f67` |
+| Annotation outline 11 | `@decoder-ann-outline-11` | Color | `#6a3b62` | `#6a3b62` |
+| Annotation outline 12 | `@decoder-ann-outline-12` | Color | `#4e3c5c` | `#4e3c5c` |
+| Annotation outline 13 | `@decoder-ann-outline-13` | Color | `#563f54` | `#563f54` |
+| Annotation outline 14 | `@decoder-ann-outline-14` | Color | `#61314d` | `#61314d` |
+| Annotation outline 15 | `@decoder-ann-outline-15` | Color | `#6b2337` | `#6b2337` |
+
+### Typography and fonts
+
+| Parameter | Token | Type | Dark default | Light default |
+|---|---|---|---|---|
+| Main title font size | `@dock-font-main-title` | Size | `18px` | `18px` |
+| Section title font size | `@dock-font-section-title` | Size | `16px` | `16px` |
+| Label font size | `@dock-font-label` | Size | `14px` | `14px` |
+| Body font size | `@dock-font-content` | Size | `12px` | `12px` |
+| Floating panel label font size | `@floating-panel-font-label` | Size | `10px` | `10px` |
+| Floating panel value font size | `@floating-panel-font-value` | Size | `16px` | `16px` |
+| Title bar font size | `@titlebar-font-size` | Size | `13px` | `13px` |
+| Toolbar font size | `@toolbar-font-size` | Size | `12px` | `12px` |
+| Sidebar font size | `@sidebar-font-size` | Size | `12px` | `12px` |
+| Dialog base font size | `@dialog-font-size` | Size | `12px` | `12px` |
+| Waveform label font size | `@trace-label-font-size` | Size | `12px` | `12px` |
+| Ruler time font size | `@ruler-font-size` | Size | `12px` | `12px` |
+| Decoder annotation font size | `@decoder-font-size` | Size | `12px` | `12px` |
+| Cursor value font size | `@cursor-font-size` | Size | `10px` | `10px` |

@@ -1,0 +1,193 @@
+---
+title: "C Decoder API v4"
+description: "Wait conditions, annotations, and protocol output"
+---
+
+## Core interfaces
+
+| C interface | Function |
+| --- | --- |
+| c_wait | Wait for sample conditions |
+| c_pin | Read the current channel level |
+| di_samplenum | Get the current sample number |
+| di_matched | Get the bit mask of matched conditions |
+| c_put | Emit annotations |
+| c_proto | Emit protocol data |
+| decode_upper | Receive lower-layer protocol data |
+
+## Wait conditions
+
+```c
+int c_wait(struct srd_decoder_inst *di, ...);
+```
+
+The condition list ends with `CW_END`, and `CW_OR` separates candidate condition groups. `SRD_OK` means the match succeeded; a non-zero value means the current decoding run should end.
+
+| Macro | Condition |
+| --- | --- |
+| CW_H(ch) | High level |
+| CW_L(ch) | Low level |
+| CW_R(ch) | Rising edge |
+| CW_F(ch) | Falling edge |
+| CW_E(ch) | Either edge |
+| CW_N(ch) | No edge |
+| CW_SKIP(n) | Skip a number of samples |
+
+For example:
+
+```c
+if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+    return;
+```
+
+This snippet goes in a `void` decode callback and waits for a rising edge on logic channel 0.
+
+## Metadata and instance state
+
+`srd_c_decoder` defines channels, options, annotation rows, input and output types, state size, and lifecycle callbacks.
+
+See section 2 and the appendix of `doc/c-decoder-guide.md`.
+
+## Annotation and output registration
+
+Register outputs in the `start` callback, store the returned output IDs, and use those IDs for later output.
+
+```c
+int out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "pwm");
+c_put(di, ss, es, out_ann, 0, "Duty cycle: 25%", "25%");
+```
+
+| Interface | Parameter order (di omitted) | Purpose |
+| --- | --- | --- |
+| c_put | ss, es, out, cls, ... | Multi-level annotation text |
+| c_put_v | ss, es, out, cls, val, ... | With a numeric value and hex text |
+| c_put_t | ss, es, out, cls, tp, ... | With an annotation type |
+| c_reg_out | output_type, proto_id | Register an output |
+| c_reg_meta | output_type, proto_id, meta_type, meta_name, meta_descr | Register a metadata output |
+| c_put_bin | ss, es, out, bin_class, size, data | Binary data |
+| c_put_logic | ss, es, out, channel_mask, values, num_channels | Logic output |
+| c_put_meta_int | ss, es, out, value | Integer metadata |
+| c_put_meta_dbl | ss, es, out, value | Floating-point metadata |
+| c_put_analog | ss, es, out, channel, num_channels, data, num_samples, scale | Analog data |
+| c_put_analog_timed | out, channel, num_channels, data, start_samples, end_samples, num_samples, scale | Analog data with independent time ranges |
+
+`ss` and `es` are sample numbers, not seconds; `cls` is an annotation class index, not an annotation row index. The hex format of `c_put_v` converts through `unsigned int` in the current header, so do not assume the complete hex text of an arbitrary 64-bit integer is preserved.
+
+## Channels, sample rate, and options
+
+| Interface | Parameters (di omitted) | Returns |
+| --- | --- | --- |
+| c_pin | ch | Current level; an unconnected channel returns 0xFF (check the connection first) |
+| c_has_ch | ch | Whether the channel is connected |
+| c_samplerate | none | uint64_t, Hz |
+| c_last_samplenum | none | Sample number of the last wait |
+| c_init_pin | ch | Initial pin value |
+| c_opt_int | key, defval | int64_t |
+| c_opt_str | key, defval | const char * |
+| c_opt_dbl | key, defval | double |
+| c_opt_bool | key, defval | int |
+
+## Protocol fields
+
+The `c_proto` variadic list ends with `C_END`, and fields can be built with `C_U8`, `C_U16`, `C_U32`, `C_U64`, `C_I8`, `C_I16`, `C_I32`, `C_I64`, `C_F64`, `C_STR`, and `C_BYTES`.
+
+```c
+c_proto(di, ss, es, out_proto, "DATA READ", C_U8(byte), C_END);
+```
+
+## High-speed sample access
+
+The current header also provides `c_fetch_packed_multi` and `c_consume_samples` for high-speed decoders that process bit-packed input directly. A buffer is valid only while the current input block has not been released or advanced. Before writing such an implementation, study the existing high-speed decoders in the repository and settle how bit offsets, constant channels, and block boundaries are handled; never cache an input pointer across blocks.
+
+## State and export macros
+
+- `c_decoder_get_private` / `c_decoder_set_private`: access instance-private state.
+- `C_DECODER_STATE`: generates the state type and `reset`/`destroy`; manage the lifecycle yourself when dynamic resources are involved.
+- `C_DECODER_DEFINE`: generates the decoder definition plus the DLL entry and version functions.
+- `srd_c_decoder_entry` / `srd_c_decoder_api_version`: the DLL export entries.
+
+
+## Combined conditions and sample targets in c_wait
+
+```c
+int ret = c_wait(di, CW_E(2), CW_OR, CW_R(0), CW_L(2), CW_END);
+if (ret != SRD_OK)
+    return;
+if (di_matched(di) & 1) {
+    /* Chip select changed. */
+} else if (di_matched(di) & 2) {
+    /* Rising clock while selected. */
+}
+```
+
+Conditions in the same group are ANDed, and `CW_OR` separates OR groups. `di_matched` is a bit mask, not an enum; several groups may match at once. `CW_SKIP` takes a `uint64_t` number of sampling intervals and must be used before `CW_END`.
+
+```c
+uint64_t target = ss + offset;
+if (target > di_samplenum(di)) {
+    if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK)
+        return;
+}
+```
+
+Compare the target with the current position first to avoid unsigned underflow.
+
+## Option types and defaults
+
+The `def` field of `srd_decoder_option` is a GVariant. The option table declares the ID, description, default value, and allowed values; the entry function initializes the defaults, for example:
+
+```c
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+};
+```
+
+In `srd_c_decoder_entry`, initialize `options[0].def` with `g_variant_new_int64(115200)` and fill the options array and `num_options` into the decoder description. Read the configuration during decoding with `c_opt_int(di, "baudrate", 115200)`.
+
+Use `c_opt_str` for strings and `c_opt_dbl` for floating point. String pointers are owned by the engine and must not be freed by the decoder.
+
+## Instance memory management
+
+The recommended pattern is to check the private pointer in `reset`, allocate on first use, and clear or reset fields afterwards; `destroy` frees it and sets it to NULL. For state holding dynamic resources, release the old resources before `reset` and do not overwrite pointers with a plain `memset`.
+
+The `reset` generated by the current `C_DECODER_STATE` macro calls `calloc` on every invocation; modules that reset repeatedly or manage complex state should implement `reset` and `destroy` explicitly so old allocations are not lost.
+
+## Structured protocol output
+
+```c
+int out = c_reg_out(di, SRD_OUTPUT_PROTO, "demo_bus");
+c_proto(di, ss, es, out, "DATA", C_U8(0x96), C_END);
+```
+
+The upper layer implements `decode_upper` with this signature:
+
+```c
+void decode_upper(struct srd_decoder_inst *di,
+    uint64_t ss, uint64_t es, const char *cmd,
+    const c_field *fields, int n_fields);
+```
+
+Check the command and field count first, then the field types. Memory referenced by `C_BYTES` and `C_STR` is valid only for this delivery; copy the contents if the upper layer needs to keep them.
+
+## Bit-packed input parameters
+
+```c
+uint64_t n = c_fetch_packed_multi(di, channels, buffers,
+    const_values, num_channels, max_samples, &start_sample, &bit_offset);
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| channels | Array of internal channel indices requested |
+| buffers | Returns bit-packed buffer pointers per channel |
+| const_values | Constant channel values |
+| num_channels | Number of channels requested |
+| max_samples | Maximum samples to process in this call |
+| start_sample | Returns the starting absolute sample number |
+| bit_offset | Returns the bit offset of the first sample within the first byte |
+
+It returns the number of accessible samples. After processing, advance the input with `c_consume_samples(di, processed)`. Buffers must not be accessed after advancing or releasing.
+
+## Where to look in practice
+
+[UART in C](/en/docs/decoders/uart-lab) uses `CW_SKIP` and the sample rate; [SPI in C](/en/docs/decoders/spi-lab) uses OR conditions, chip select, and bit-order configuration; [I²C in C](/en/docs/decoders/i2c-lab) uses several event conditions and state resets. All complete sources are downloadable.

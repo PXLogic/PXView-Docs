@@ -1,0 +1,141 @@
+---
+title: Decoder Lifecycle
+description: From loading the definition to creating an instance, starting decoding, and releasing state.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+<Mermaid chart={"flowchart TD\n A[Load protocol definition] --> B[Create instance]\n B --> C[reset initializes state]\n C --> D[Configuration and metadata]\n D --> E[start registers outputs]\n E --> F[decode consumes samples]\n F --> G[End or terminate]\n G --> H[Reset or free the instance]"} />
+
+## Definitions and instances
+
+Class attributes or the C description struct define the protocol's public metadata; instance state holds the current frame, byte, sample position, and user options. The same protocol can be added several times, and the instances must not share mutable decoding state.
+
+## Python
+
+`reset` initializes the members; `metadata` receives the sample rate; `start` registers outputs and reads options; `decode` consumes samples. Do not write the current frame state as a mutable class-level list, and do not carry over the old frame in `reset`.
+
+## C
+
+`reset` allocates or reuses the instance state, `start` registers outputs, `decode` waits for and processes samples, and `destroy` releases resources. Store instance-private state through `c_decoder_get_private` / `c_decoder_set_private`.
+
+If you use the `C_DECODER_STATE` macro, any additionally allocated dynamic buffers still need matching release logic.
+
+## Testing a reset
+
+Run the same data twice in a row. If the byte count or the output differs the second time, first check whether `reset` clears all cross-frame state, the sample start point, and the counters.
+
+
+## Example: Keeping independent state per decoder instance
+
+Suppose the decoder collects eight data bits and emits one byte. The Python and C snippets below show instance creation, initialization, registration, decoding, and release for channels CLK and DATA with annotation category 0.
+
+### Python
+
+```python
+def __init__(self):
+    self.reset()
+
+def reset(self):
+    self.value = 0
+    self.count = 0
+    self.ss = None
+    self.out_ann = None
+
+def start(self):
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+
+def decode(self):
+    while True:
+        clk, data = self.wait({0: 'r'})
+        if self.count == 0:
+            self.ss = self.samplenum
+        self.value = (self.value << 1) | data
+        self.count += 1
+        if self.count == 8:
+            self.put(self.ss, self.samplenum, self.out_ann,
+                     [0, [f'0x{self.value:02X}']])
+            self.value = self.count = 0
+```
+
+Each instance has its own `self.value` and `self.count`. When a full byte is emitted, clear only the frame state; do not register the output again.
+
+### C: state struct
+
+```c
+typedef struct {
+    unsigned value;
+    unsigned count;
+    uint64_t ss;
+    int out_ann;
+} decoder_state;
+```
+
+### C: initialization and release
+
+```c
+static void reset(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s)
+            return;
+        c_decoder_set_private(di, s);
+    }
+    s->value = s->count = 0;
+    s->ss = 0;
+    s->out_ann = -1;
+}
+
+static void start(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (s)
+        s->out_ann = c_reg_out(di, SRD_OUTPUT_ANN, "demo");
+}
+
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+```
+
+`calloc` and `free` need `stdlib.h`. `reset` supports an already existing state so that reinitializing does not overwrite the existing pointer.
+
+### C: decode callback
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    decoder_state *s = c_decoder_get_private(di);
+    if (!s || s->out_ann < 0)
+        return;
+
+    while (1) {
+        if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+            return;
+        if (s->count == 0)
+            s->ss = di_samplenum(di);
+        s->value = (s->value << 1) | c_pin(di, 1);
+        if (++s->count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", s->value);
+            c_put(di, s->ss, di_samplenum(di), s->out_ann, 0, text);
+            s->value = s->count = 0;
+        }
+    }
+}
+```
+
+Wire `.state_size`, `.reset`, `.start`, `.decode`, and `.destroy` in the description struct. For the complete export structure see [C Decoder Quick Start](/en/docs/decoders/c-decoder).
+
+## The difference between the two kinds of state
+
+| State | When it is cleared | Examples |
+| --- | --- | --- |
+| Instance state | reset or destroy | Output IDs, cached configuration, sample rate |
+| Frame state | New frame starts or old frame ends | Bit count, data value, frame start |
+
+Do not call `reset` at the end of every byte, and do not make `value`/`count` global variables shared across instances. Input chunk boundaries are not frame boundaries either.

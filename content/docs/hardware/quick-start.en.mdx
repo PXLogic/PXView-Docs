@@ -1,0 +1,31 @@
+---
+title: Quick Start
+description: Skip driver code for now and just watch logic sampling and byte packing.
+---
+
+import { SamplingLesson, PackingLesson } from '@/components/hardware-learning';
+
+## First exercise: sample a square wave
+
+Choose a 1 MHz sample rate and a 4 µs signal period. Read the logic level once every 1 µs and you get four samples per period.
+
+<SamplingLesson />
+
+Now change the sample rate to 4 MHz and observe the sample count for the same signal. Then set the signal period to 1 µs and the sample rate back to 1 MHz: you now read only once per period and may see the same level every time. That is the information loss caused by undersampling.
+
+## Second exercise: eight channels make one byte
+
+<PackingLesson />
+
+With D0, D2, and D7 high by default, the result should be 0x85. Click D0 to drive it low and the result should be 0x84. A byte describes the eight levels at a single sampling instant, not eight consecutive samples of one line.
+
+## Observe the demo in PXView
+
+1. Open PXView and select the demo virtual device.
+2. Switch to logic analysis mode and choose a sample rate and a finite capture length.
+3. Capture, zoom into the waveform, and use the cursors to measure the time between two edges.
+4. Change the sample rate, capture again, and compare the sampling interval with the time axis.
+
+The demo is built in, so you do not need to compile anything or own USB hardware.
+
+Next, work through the [Interactive Driver Tutorial](/en/docs/hardware/interactive) to see how those bytes travel from the device into the application.

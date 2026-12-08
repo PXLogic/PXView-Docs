@@ -1,0 +1,27 @@
+---
+title: C Decoder Performance Tuning
+description: Progress from a correct per-edge implementation to bit-packed processing.
+---
+
+## Get the protocol right first
+
+Start with a clear state machine built on `c_wait`, and test its output against fixed input. Do not skip frame-end conditions, checksums, or error recovery just to reduce function calls.
+
+## Eliminate unnecessary work
+
+- Read and cache options in `start` instead of parsing strings on every bit.
+- Format text and emit annotations only when a field is complete.
+- Use fixed-size or bounded buffers, check lengths, and avoid repeated allocation on hot paths.
+- Skip idle stretches by waiting on edges.
+
+## Bit-packed reading
+
+The current API provides `c_fetch_packed_multi` and `c_consume_samples` for accessing input blocks and advancing the sample position. Bit offsets, constant channels, and block boundaries must be handled correctly. Buffer pointers must not be cached across an advancing operation.
+
+Read the [C API Reference](/en/docs/decoders/c-api) and the existing high-speed decoder implementations first, then decide whether to use these interfaces. Not every protocol needs direct access to bit-packed data.
+
+## How to compare performance
+
+Compare runtime and memory using the same waveform, sample rate, channel mapping, configuration, and output scope. Verify that the annotations and protocol events are identical first, then measure throughput. Add long idle regions, back-to-back frames, and non-byte-aligned input chunks as boundary tests.
+
+Do not treat a speedup obtained by emitting fewer annotations as a performance improvement of an equivalent algorithm.

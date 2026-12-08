@@ -1,0 +1,31 @@
+---
+title: "Troubleshooting and FAQ"
+description: "Diagnose decoders that are invisible, produce no results, decode incorrectly, or fail to stack"
+---
+
+## For users
+
+| Symptom | Check first |
+| --- | --- |
+| Decoder produces no results | Whether a waveform was captured, channel mapping, threshold, required channels, and whether the frame is complete |
+| UART garbled | Baud rate, data bits, parity, stop bits, polarity |
+| Wrong SPI data | Clock edge, CPOL/CPHA, bit order, chip-select active level and mapping |
+| I2C shows no address | Whether SDA/SCL are swapped, the start condition, and signal levels |
+| Intermittent errors | Grounding, noise, sample rate, and edge resolution |
+
+Look at the raw waveform first; do not force the expected data out by repeatedly changing parameters.
+
+## For developers
+
+- DLL invisible: confirm the target is registered, built, and installed to the right path, that its dependencies load, and that the DLL API version matches the engine.
+- Waveform but no annotations: check the `wait` return value, the registered output ID, the sample number, the annotation class, and the annotation row.
+- Optional channel not connected: check with `c_has_ch` first and do not treat 0xFF as a high level.
+- Upper decoder produces nothing: check the lower layer's `outputs` against the upper layer's `inputs`, plus the command name, field types, and field count.
+- Results change between runs: check whether `reset` fully resets the state and whether mutable state is wrongly shared between instances.
+- Test tooling cannot find the decoder: check `C_DECODERS_PATH` / `PY_DECODERS_PATH` and the test program version.
+
+## Recording reproducible information
+
+Record the PXView version, decoder ID, sample rate, channel mapping, protocol parameters, the shortest reproducible waveform, and the expected versus actual output. Remove sensitive data before submitting logs or capture files.
+
+For user-facing steps see [Protocol Decoding](/en/docs/manual/decode); for development testing see [Testing and Verification](/en/docs/decoders/testing).

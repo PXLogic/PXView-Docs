@@ -1,0 +1,29 @@
+---
+title: "Building and Loading Decoders"
+description: "Register a C decoder and follow the project's build rules"
+---
+
+## Registration
+
+After adding decoder sources under `libsigrokdecode/c_decoders/`, add the target to the `C_DECODERS` list in `CMake/decoders.cmake`.
+
+## Building
+
+The commands below are run from a Bash environment in the source repository root. The project requires every Ninja build under `build/` to go through `build_locked.sh`, so concurrent builds cannot corrupt the dependency database.
+
+```bash
+bash build_locked.sh
+```
+
+If you changed `CMake/decoders.cmake`, reconfigure as described in the repository's AGENTS.md first, then build a single target, for example:
+
+```bash
+cd build
+cmake .. -G Ninja -DCMAKE_BUILD_TYPE=RELEASE -DCMAKE_INSTALL_PREFIX=../install.dir
+cd ..
+bash build_locked.sh --no-install decoder_dp_aux_c
+```
+
+The single-target example does not install. To verify in the application, complete the installation as the project rules require and restart the software so you can confirm the decoder is visible.
+
+Do not use bare ninja builds. `build_incremental.sh` and `build_incremental.cmd` launch the application and are not suitable for compile-only work.

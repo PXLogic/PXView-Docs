@@ -1,0 +1,483 @@
+---
+title: Developing a Decoder from a Protocol Specification
+description: From timing diagram and field table to a complete state machine, Python/C implementations, and error-case tests.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+When a chip or custom communication protocol has no ready-made decoder, you have to start from the datasheet or protocol specification. This chapter uses a complete teaching protocol to show how to turn natural-language rules into an executable decoder, rather than translating existing code.
+
+[Download the Python module](/spec_lesson_python.zip) · [Download the complete C source](/spec_lesson_c.c) · [Download the test script](/spec_lesson_test.py)
+
+## 1. Reading the specification: decide the protocol behavior first
+
+Suppose the device uses the following custom synchronous serial protocol. This is not the official specification of any commercial chip; it defines an independent, reproducible teaching protocol.
+
+### Signals and timing
+
+| Signal | Direction (relative to the transmitter) | Rule | Internal index |
+| --- | --- | --- | --- |
+| CLK | Output | Idles low, sampled on the rising edge | 0 |
+| DATA | Output | MSB first, stable when sampled | 1 |
+| CS | Output | Idles high, falling edge starts a frame, rising edge ends it | 2 |
+
+All three signals are required channels. CS is not optional, because without it the boundaries of variable-length frames cannot be determined. When CS and CLK change at the same time, handle CS first and do not treat that sample point as a data bit.
+
+```text
+CS    ‾‾‾|____________________________________|‾‾‾
+CLK   ___|__|‾|_|‾|_|‾|_ ... _|‾|_|‾|________|___
+DATA  ---|-- b7--b6--b5- ... --b1--b0---------|---
+         ↑                                    ↑
+       Frame start                          Frame end
+```
+
+### Frame format
+
+```text
++--------+--------+------------------+--------+
+| CMD    | LEN    | PAYLOAD          | XOR    |
+| 8 bits | 8 bits | LEN × 8 bits     | 8 bits |
++--------+--------+------------------+--------+
+```
+
+| Field | Length | Constraint |
+| --- | --- | --- |
+| CMD | 1 byte | 0x00–0xFF |
+| LEN | 1 byte | 0–4 |
+| PAYLOAD | LEN bytes | Raw data |
+| XOR | 1 byte | Bitwise XOR of CMD, LEN, and all PAYLOAD bytes |
+
+When CS is released, only a frame with the correct field count, no partial bits, and a matching checksum is valid. An illegal length, a checksum error, or an extra byte is reported immediately; the rest of the frame's input is then ignored and the decoder waits for the next CS falling edge to recover. A partial frame whose CS is already low at the start of the capture is not decoded; if CS has not been released by the end of the capture, no Frame OK is produced.
+
+A real datasheet may also specify setup time, hold time, frequency ranges, timeouts, inversion, or a checksum polynomial. Record each clause, its units, and its decoding requirement, and do not infer undefined behavior from a sketch. This teaching protocol specifies only the logic events above.
+
+## 2. Compute the expected output first
+
+Before writing code, work out the test frame A1 02 12 34 85 by hand:
+
+```python
+check = 0xA1 ^ 0x02 ^ 0x12 ^ 0x34
+assert check == 0x85
+```
+
+| Byte index | Value | Meaning |
+| --- | --- | --- |
+| 0 | A1 | CMD |
+| 1 | 02 | LEN = 2 |
+| 2 | 12 | DATA 0 |
+| 3 | 34 | DATA 1 |
+| 4 | 85 | XOR |
+
+Expect five field annotations and one Frame OK. If you change 85 to 84, a checksum error should be produced instead of a success annotation. Test expectations come from the specification, not copied from the output of the decoder under test.
+
+## 3. Breaking the rules into a state machine
+
+<Mermaid chart={"flowchart TD\n A[Wait for CS falling] --> B[Read CMD]\n B --> C[Read LEN]\n C -->|LEN 1-4| D[Read payload]\n C -->|LEN 0| E[Read XOR]\n D -->|Data complete| E\n E -->|Checksum matches| F[Wait for CS release]\n F -->|Field count and bits correct| G[Frame OK]\n C -->|Illegal length| X[Error, ignore this frame]\n E -->|Checksum error| X\n F -->|Extra data| X\n G --> A\n X -->|CS released| A"} />
+
+There is no need for one enum state per field; the field phase can be derived from the current byte index and the length. Keep separate `active` and `bad` flags meaning that the frame has started and that the frame has been invalidated.
+
+| Variable | Meaning |
+| --- | --- |
+| active | A valid CS falling edge has been observed |
+| bad | An error has been reported; stop consuming data for this frame |
+| bits / byte | The byte currently in progress |
+| index | Number of complete bytes received |
+| length | Number of payload bytes |
+| check | Running XOR value |
+| frame_ss / byte_ss | Frame start and current byte start |
+
+All of this state belongs to a single decoder instance. Every CS falling edge clears the frame state without registering the output streams again.
+
+## 4. Python: define channels and annotations
+
+Create `spec_lesson/__init__.py` and `spec_lesson/pd.py`, with the entry file containing `from .pd import Decoder`.
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'spec_lesson'
+    name = 'Spec lesson'
+    longname = 'Teaching framed serial protocol'
+    desc = 'Decode command, length, payload and XOR checksum.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    options = ()
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+        {'id': 'cs', 'name': 'CS', 'desc': 'Active-low frame select'},
+    )
+    annotations = (
+        ('cmd', 'Command'), ('len', 'Length'), ('data', 'Payload'),
+        ('check', 'Checksum'), ('frame', 'Frame'), ('error', 'Error'),
+    )
+    annotation_rows = (
+        ('fields', 'Fields', (0, 1, 2, 3)),
+        ('frames', 'Frames', (4, 5)),
+    )
+```
+
+Field annotations go in the Fields row and the frame-level success or error annotations go in the Frames row. Mapping the field table from the specification onto annotation classes is much easier to read than emitting raw hex only.
+
+## 5. Python: initialization, frame start, and frame end
+
+The following methods also go inside the Decoder class.
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out = None
+        self.active = False
+
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+
+    def begin_frame(self, t):
+        self.active = True
+        self.frame_ss = t
+        self.bits = self.byte = self.index = self.length = self.check = 0
+        self.bad = False
+
+    def emit(self, ss, es, cls, text):
+        self.put(ss, es, self.out, [cls, [text]])
+
+    def finish_frame(self, t):
+        if not self.bad:
+            if self.bits or self.index != self.length + 3:
+                self.emit(self.frame_ss, t, 5, 'Truncated frame')
+            else:
+                self.emit(self.frame_ss, t, 4, 'Frame OK')
+        self.active = False
+```
+
+A complete frame needs the three fixed bytes CMD, LEN, and XOR plus `length` data bytes. Checking only the checksum while ignoring the total length could wrongly accept extra data or half a byte.
+
+## 6. Python: turning the field table into code
+
+```python
+    def accept_byte(self, ss, es, value):
+        i = self.index
+        self.index += 1
+        if i == 0:
+            self.emit(ss, es, 0, f'CMD: 0x{value:02X}')
+            self.check = value
+        elif i == 1:
+            self.length = value
+            self.emit(ss, es, 1, f'LEN: {value}')
+            self.check ^= value
+            if value > 4:
+                self.bad = True
+                self.emit(ss, es, 5, 'Invalid length')
+        elif i < 2 + self.length:
+            self.emit(ss, es, 2, f'DATA: 0x{value:02X}')
+            self.check ^= value
+        elif i == 2 + self.length:
+            self.emit(ss, es, 3, f'XOR: 0x{value:02X}')
+            if self.check != value:
+                self.bad = True
+                self.emit(ss, es, 5, 'Checksum mismatch')
+        else:
+            self.bad = True
+            self.emit(ss, es, 5, 'Extra byte')
+```
+
+The current index is saved first and then incremented, so the first byte always has index zero. The running XOR value does not include the received checksum byte. With a length of zero the third byte goes straight to the XOR branch.
+
+## 7. Python: implementing the timing waits
+
+```python
+    def decode(self):
+        self.wait({})
+        while True:
+            clk, data, cs = self.wait([{2: 'e'}, {0: 'r', 2: 'l'}])
+            t = self.samplenum
+            if self.matched & 1:
+                if cs:
+                    if self.active:
+                        self.finish_frame(t)
+                else:
+                    self.begin_frame(t)
+                continue
+            if not self.active or self.bad:
+                continue
+            if self.bits == 0:
+                self.byte_ss = t
+            self.byte = (self.byte << 1) | data
+            self.bits += 1
+            if self.bits == 8:
+                self.accept_byte(self.byte_ss, t, self.byte)
+                self.bits = self.byte = 0
+```
+
+The first wait condition handles CS changes and the second handles CLK rising edges while selected. Handling CS first means the frame end is still recognized when fewer than eight bits have been received. If CS is already low at the start of the capture, `active` remains False, so decoding never starts from an unknown byte boundary.
+
+The downloaded Python module contains the complete implementation and can be imported into PXView directly.
+
+## 8. C: mapping the specification onto API v4
+
+### Channels and state
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { CLK, DATA, CS };
+enum { CMD, LEN, PAYLOAD, CHECK, FRAME, ERROR };
+
+typedef struct {
+    int out, active, bad;
+    unsigned bits, byte, index, length, check;
+    uint64_t frame_ss, byte_ss;
+} state;
+
+static struct srd_channel channels[] = {
+    {"clk","CLK","Clock",CLK,SRD_CHANNEL_SCLK,NULL},
+    {"data","DATA","Data",DATA,SRD_CHANNEL_SDATA,NULL},
+    {"cs","CS","Frame select",CS,SRD_CHANNEL_COMMON,NULL},
+};
+```
+
+Using enums in C avoids hard-coded indices. The field count is at most seven, so the checksum can be computed without a dynamically allocated payload buffer.
+
+### Lifecycle
+
+```c
+static void reset(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    *s = (state){.out = -1};
+}
+static void start(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (s)
+        s->out = c_reg_out(di, SRD_OUTPUT_ANN, "spec_lesson");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+```
+
+`reset` allocates memory only on the first call. Reusing an instance clears all state, and `destroy` releases it. Each protocol frame is reset separately by `begin_frame`.
+
+### Field handling
+
+```c
+static void accept_byte(struct srd_decoder_inst *di, state *s,
+                        uint64_t ss, uint64_t es, unsigned value)
+{
+    char text[32];
+    unsigned i = s->index++;
+    if (i == 0) {
+        snprintf(text, sizeof(text), "CMD: 0x%02X", value);
+        c_put(di, ss, es, s->out, CMD, text);
+        s->check = value;
+    } else if (i == 1) {
+        s->length = value;
+        snprintf(text, sizeof(text), "LEN: %u", value);
+        c_put(di, ss, es, s->out, LEN, text);
+        s->check ^= value;
+        if (value > 4) {
+            s->bad = 1;
+            c_put(di, ss, es, s->out, ERROR, "Invalid length");
+        }
+    } else if (i < 2 + s->length) {
+        snprintf(text, sizeof(text), "DATA: 0x%02X", value);
+        c_put(di, ss, es, s->out, PAYLOAD, text);
+        s->check ^= value;
+    } else if (i == 2 + s->length) {
+        snprintf(text, sizeof(text), "XOR: 0x%02X", value);
+        c_put(di, ss, es, s->out, CHECK, text);
+        if (s->check != value) {
+            s->bad = 1;
+            c_put(di, ss, es, s->out, ERROR, "Checksum mismatch");
+        }
+    } else {
+        s->bad = 1;
+        c_put(di, ss, es, s->out, ERROR, "Extra byte");
+    }
+}
+```
+
+### Frame boundaries
+
+```c
+static void begin_frame(state *s, uint64_t t)
+{
+    s->active = 1;
+    s->frame_ss = t;
+    s->bad = 0;
+    s->bits = s->byte = s->index = s->length = s->check = 0;
+}
+
+static void finish_frame(struct srd_decoder_inst *di,
+                         state *s, uint64_t t)
+{
+    if (!s->bad) {
+        if (s->bits || s->index != s->length + 3)
+            c_put(di, s->frame_ss, t, s->out, ERROR, "Truncated frame");
+        else
+            c_put(di, s->frame_ss, t, s->out, FRAME, "Frame OK");
+    }
+    s->active = 0;
+}
+```
+
+### Sampling loop
+
+```c
+static void decode(struct srd_decoder_inst *di)
+{
+    state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK) return;
+    while (1) {
+        if (c_wait(di, CW_E(CS), CW_OR,
+                   CW_R(CLK), CW_L(CS), CW_END) != SRD_OK)
+            return;
+        uint64_t t = di_samplenum(di);
+        if (di_matched(di) & 1) {
+            if (c_pin(di, CS)) {
+                if (s->active) finish_frame(di, s, t);
+            } else begin_frame(s, t);
+            continue;
+        }
+        if (!s->active || s->bad) continue;
+        if (!s->bits) s->byte_ss = t;
+        s->byte = (s->byte << 1) | c_pin(di, DATA);
+        if (++s->bits == 8) {
+            accept_byte(di, s, s->byte_ss, t, s->byte);
+            s->bits = s->byte = 0;
+        }
+    }
+}
+```
+
+Return when `c_wait` is not `SRD_OK`; never keep using stale pin data. The rest mirrors the Python conditional waits, match bit mask, and state transitions.
+
+### Description struct and exports
+
+```c
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "cmd", "Command"}, {"", "len", "Length"},
+    {"", "data", "Payload"}, {"", "check", "Checksum"},
+    {"", "frame", "Frame"}, {"", "error", "Error"},
+};
+static const int fields[] = {0, 1, 2, 3};
+static const int frames[] = {4, 5};
+static const struct srd_c_ann_row rows[] = {
+    {"fields", "Fields", fields, 4},
+    {"frames", "Frames", frames, 2},
+};
+
+C_DECODER_DEFINE(spec_lesson,
+    .id = "spec_lesson_c", .name = "Spec lesson (C)",
+    .longname = "Teaching framed serial protocol (C)",
+    .desc = "Decode command, length, payload and XOR checksum.",
+    .license = "gplv2+", .channels = channels, .num_channels = 3,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 6,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .state_size = sizeof(state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+)
+```
+
+The complete file [spec_lesson_c.c](/spec_lesson_c.c) compiles as-is; see the [C Decoder Quick Start](/en/docs/decoders/c-decoder).
+
+## 9. Verification: generating test waveforms from the specification
+
+Use a 1 MHz sample rate with 10 sample points per CLK period, the first 5 low and the last 5 high. Each byte takes 80 sample points, with the data stable before the rising edge.
+
+```python
+samples = [(0, 0, 1)] * 10
+samples.extend([(0, 0, 0)] * 10)
+for value in (0xA1, 0x02, 0x12, 0x34, 0x85):
+    for i in range(7, -1, -1):
+        bit = (value >> i) & 1
+        samples.extend([(0, bit, 0)] * 5)
+        samples.extend([(1, bit, 0)] * 5)
+samples.extend([(0, 0, 0)] * 5)
+samples.extend([(0, 0, 1)] * 10)
+```
+
+The start and end sample numbers of the first byte are 25 and 95; the frame starts at 10 and ends at 425. The test script bit-packs each channel's data into `input.bin` and writes `config.json` and `expected.json`.
+
+| Scenario | Input bytes | Expected |
+| --- | --- | --- |
+| valid | A1 02 12 34 85 | Frame OK |
+| zero | A1 00 A1 | Frame OK |
+| bad_checksum | A1 01 12 00 | Checksum mismatch |
+| bad_length | A1 05 12 | Invalid length |
+| truncated | A1 02 12 | Truncated frame |
+| extra | A1 00 A1 55 | Extra byte |
+| partial_bits | A1 00 plus four bits | Truncated frame |
+| capture_cut | A1 00 A1, CS not released | No Frame OK |
+| recovery | Bad-length frame followed by a valid frame | Independent error and success results |
+
+Do not test only one valid frame; bad length, truncation, and recovery tests reveal whether the state machine resynchronizes correctly.
+
+## 10. Building, importing, and running
+
+In a separate directory LESSONS, extract the [Python ZIP](/spec_lesson_python.zip) and add the [C source](/spec_lesson_c.c) and [test script](/spec_lesson_test.py). From a Windows UCRT64 Bash at the source repository root, run:
+
+```bash
+LESSONS=/path/to/lessons
+python "$LESSONS/spec_lesson_test.py"
+for case in "$LESSONS"/spec_cases/*; do
+  PY_DECODERS_PATH="$LESSONS" ./build.dir/decoder_test.exe \
+    -d spec_lesson -t "$case" --python || exit 1
+done
+```
+
+The C tests use a standalone DLL and require no changes to the main project's CMake:
+
+```bash
+python "$LESSONS/spec_lesson_test.py" --c
+mkdir -p "$LESSONS/c_modules"
+gcc -std=c11 -shared -DSRD_C_DECODER_DLL \
+  -Ilibsigrokdecode -Icommon \
+  "$LESSONS/spec_lesson_c.c" libsigrokdecode/c_decoder_api.c \
+  -o "$LESSONS/c_modules/libspec_lesson_c.dll" $(pkg-config --cflags --libs glib-2.0)
+for case in "$LESSONS"/spec_cases_c/*; do
+  C_DECODERS_PATH="$LESSONS/c_modules" ./build.dir/decoder_test.exe \
+    -d spec_lesson_c -t "$case" || exit 1
+done
+```
+
+All nine tests pass for both Python and C. In normal use, import the Python module or install the DLL following the C module loading rules, add "Spec lesson", and map CLK, DATA, and CS. Watch the Fields and Frames display rows.
+
+## 11. Applying the method to a real datasheet
+
+Start with a paper field table that fixes the protocol version, signals, frame boundaries, bit order, valid values, and checksum; bind every rule to an implementation function and at least one test. For multi-layer protocols, hand the verified lower-layer byte events to the upper layer; see [Protocol Stacking](/en/docs/decoders/stacking).
+
+For example, when developing an upper-layer decoder from a real sensor's I²C register table, you do not need to reimplement SCL/SDA sampling; confirm the lower layer's address and data event contract first, then implement register addressing, read/write direction, value conversion, and error recovery.
+
+### Development checklist
+
+| Specification clause | Implementation site | Verification method |
+| --- | --- | --- |
+| CS boundaries | begin_frame / finish_frame | Truncation, back-to-back frames |
+| MSB first | Bit assembly in decode | Asymmetric bit patterns such as 0x96 |
+| Length limit | accept_byte | LEN=0, LEN=5 |
+| XOR checksum | accept_byte | Correct and incorrect checksums |
+| Error recovery | bad and begin_frame | recovery |
+| Annotation range | byte_ss / frame_ss | expected.json |
+
+Continue with [Testing and Verification](/en/docs/decoders/testing) and the [UART](/en/docs/decoders/uart-lab), [SPI](/en/docs/decoders/spi-lab), and [I²C](/en/docs/decoders/i2c-lab) case studies, and use the same method to develop new protocols.

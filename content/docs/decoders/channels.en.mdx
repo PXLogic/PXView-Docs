@@ -1,0 +1,162 @@
+---
+title: Channels and Options
+description: Map the user's hardware channels and configuration onto protocol logic.
+---
+
+## Defining channels
+
+Suppose the protocol has CLK, DATA, and an optional CS. The decoder only defines the logical roles; the user decides in the GUI whether they are actually wired to D0, D1, or other channels.
+
+```python
+channels = (
+    {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+    {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+)
+optional_channels = (
+    {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+)
+```
+
+The internal indices are CLK=0, DATA=1, CS=2, and they do not change even when the hardware mapping is D5, D3, D7. Check `self.has_channel(2)` or `c_has_ch(di, 2)` before reading an optional channel.
+
+## Turning protocol variations into options
+
+```python
+options = (
+    {'id': 'bitorder', 'desc': 'Bit order',
+     'default': 'msb', 'values': ('msb', 'lsb')},
+)
+```
+
+At runtime, read `self.options['bitorder']` in `start`. C describes options with `srd_decoder_option` and reads them with functions such as `c_opt_str`; see [C API](/en/docs/decoders/c-api) for details.
+
+Never store user configuration in global variables. Different instances may use different channels and bit orders.
+
+## Looking at the real thing
+
+Open the [Decoder Explorer](/en/docs/reference/decoder-schema), search for `spi_c`, and note that CLK is required while the other channels are optional, together with parameters such as `cpol`, `cpha`, and `bitorder`. They determine the decoding logic; they do not change how the hardware samples.
+
+
+## Python and C channel declarations side by side
+
+### Python: class attributes
+
+```python
+channels = (
+    {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+    {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+)
+optional_channels = (
+    {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+)
+```
+
+### C: static channel tables
+
+```c
+enum { CH_CLK, CH_DATA, CH_CS };
+
+static struct srd_channel channels[] = {
+    {"clk", "CLK", "Clock", CH_CLK, SRD_CHANNEL_SCLK, NULL},
+    {"data", "DATA", "Data", CH_DATA, SRD_CHANNEL_SDATA, NULL},
+};
+static struct srd_channel optional_channels[] = {
+    {"cs", "CS", "Chip select", CH_CS, SRD_CHANNEL_SDATA, NULL},
+};
+```
+
+In the description struct passed to `C_DECODER_DEFINE`, set `.channels = channels`, `.num_channels = 2`, `.optional_channels = optional_channels`, and `.num_optional_channels = 1`. The enum values are only symbolic names in the code, not hardware channel numbers.
+
+## Example: an optional chip select
+
+When CS is not connected, sample on the clock alone; when it is connected, sample only while CS is low. This demonstrates the data sampling condition; a complete frame state machine also needs to watch for the CS release event.
+
+### Python
+
+```python
+def decode(self):
+    cond = {0: 'r'}
+    if self.has_channel(2):
+        cond[2] = 'l'
+    while True:
+        clk, data, cs = self.wait(cond)
+        # Process data.
+```
+
+### C
+
+```c
+int have_cs = c_has_ch(di, CH_CS);
+while (1) {
+    int ret = have_cs
+        ? c_wait(di, CW_R(CH_CLK), CW_L(CH_CS), CW_END)
+        : c_wait(di, CW_R(CH_CLK), CW_END);
+    if (ret != SRD_OK)
+        return;
+    uint8_t data = c_pin(di, CH_DATA);
+    /* Process data. */
+}
+```
+
+Do not treat the placeholder value of an unmapped channel as logic 1, and do not wait on an optional channel that does not exist.
+
+## Defining several options
+
+### Python
+
+```python
+options = (
+    {'id': 'baudrate', 'desc': 'Baud rate', 'default': 115200},
+    {'id': 'bitorder', 'desc': 'Bit order',
+     'default': 'msb', 'values': ('msb', 'lsb')},
+    {'id': 'threshold', 'desc': 'Threshold', 'default': 1.5},
+)
+
+def start(self):
+    self.baud = self.options['baudrate']
+    self.msb = self.options['bitorder'] == 'msb'
+    self.threshold = self.options['threshold']
+    self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+### C
+
+```c
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+    {"bitorder", NULL, "Bit order", NULL, NULL},
+    {"threshold", NULL, "Threshold", NULL, NULL},
+};
+
+static void init_options(void)
+{
+    if (options[0].def)
+        return;
+    options[0].def = g_variant_new_int64(115200);
+    options[1].def = g_variant_new_string("msb");
+    options[1].values = g_slist_append(NULL, g_variant_new_string("msb"));
+    options[1].values = g_slist_append(options[1].values,
+                                     g_variant_new_string("lsb"));
+    options[2].def = g_variant_new_double(1.5);
+}
+```
+
+Call `init_options` in your `srd_c_decoder_entry` and then return the description struct, where you set `.options = options` and `.num_options = 3`. The option GVariants are managed by the decoder loading path.
+
+Read the current instance configuration in `start` or `decode`:
+
+```c
+int64_t baud = c_opt_int(di, "baudrate", 115200);
+int msb = strcmp(c_opt_str(di, "bitorder", "msb"), "msb") == 0;
+double threshold = c_opt_dbl(di, "threshold", 1.5);
+```
+
+Using `strcmp` requires `string.h`. Store configuration values in the current instance state; do not modify the static option definitions to save the user's choice.
+
+| Configuration | Python type | How C reads it |
+| --- | --- | --- |
+| Baud rate | int | c_opt_int |
+| Bit order | str | c_opt_str |
+| Threshold | float | c_opt_dbl |
+
+Exercise: add a word-length option to the [SPI teaching module](/en/docs/decoders/spi-lab), replacing the fixed eight bits with a user-configured bit count, and validate the legal range.

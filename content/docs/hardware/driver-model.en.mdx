@@ -1,0 +1,50 @@
+---
+title: The libsigrok Driver Model
+description: Understand how drivers, device instances, channels, and sessions relate to each other.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## Drivers and device instances
+
+One driver can recognize several devices of the same kind. `sr_dev_driver` describes the driver's callback table; `sr_dev_inst` represents one specific device; `drv_context` holds driver-level context; and `dev_context` is defined by the driver itself, holding the sample rate, connection state, and acquisition resources of a single device.
+
+<Mermaid chart={"flowchart TD\n A[PXView Core] --> B[sr_dev_driver]\n B --> C[drv_context]\n C --> D[sr_dev_inst A]\n C --> E[sr_dev_inst B]\n D --> F[dev_context]\n D --> G[channels]\n D --> H[session]"} />
+
+Never store a single device's handle, acquisition counters, or sample rate in a global variable, or two instruments of the same model will overwrite each other's configuration.
+
+## Source layout
+
+Under `libsigrok/src/hardware`, each driver usually has its own directory:
+
+```text
+my-logic/
+  api.c       # Scanning, configuration, open/close, callback registration
+  protocol.c  # Hardware protocol, data reception and acquisition
+  protocol.h  # Private structs, constants, and internal functions
+```
+
+A small virtual driver may live entirely in one `api.c` for now. A complex USB driver can split out a communication module, as `wch-ch32h417/ch32_usb.c` does.
+
+## Callback lifecycle
+
+| Callback | Responsibility |
+| --- | --- |
+| init / cleanup | Create and tear down the driver context |
+| scan | Return discovered device instances |
+| dev_list / dev_clear | Enumerate discovered instances, release resources |
+| dev_open / dev_close | Establish and release the actual connection |
+| config_get / config_set / config_list | Read and write parameters, advertise capabilities |
+| dev_acquisition_start / dev_acquisition_stop | Start and end the data stream |
+
+The standard helpers `std_init`, `std_cleanup`, `std_dev_list`, `std_scan_complete`, and `std_dev_clear` provide reusable common behavior. When a private struct owns additional resources, release them through `std_dev_clear_with_callback` and let the standard function free `sdi->priv` itself.
+
+## Registration
+
+Each driver defines a static `sr_dev_driver` struct and registers it with `SR_REGISTER_DEV_DRIVER`. PXView collects sources with CMake and preserves the driver registration section when linking statically. For the concrete steps, see [Building and Testing](/en/docs/hardware/build).
+
+## Reading the source
+
+- `libsigrok/src/hardware/demo/api.c`: virtual devices.
+- `libsigrok/src/hardware/fx2lafw/api.c`: a standard USB logic analyzer.
+- `libsigrok/src/std.c`: shared helper functions.

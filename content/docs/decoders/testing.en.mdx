@@ -1,0 +1,78 @@
+---
+title: "Decoder Testing and Verification"
+description: "Build waveforms and compare C and Python decoding results"
+---
+
+## Test tooling
+
+The test system under `libsigrokdecode/tests/` in the source repository contains `generate_testdata.py`, `run_all_tests.py`, the protocol synthesizer, and the `decoder_test` test driver.
+
+## Generating data
+
+Run from the source repository root:
+
+```bash
+python libsigrokdecode/tests/generate_testdata.py
+```
+
+Existing test data is skipped by default. Do not use the overwrite option casually, or you may lose hand-crafted cases.
+
+A test scenario usually contains `config.json` and `input.bin`, holding the channels, sample rate, and other configuration plus the bit-packed logic data respectively.
+
+## Verifying a single decoder
+
+```bash
+cd libsigrokdecode/tests
+python run_all_tests.py --decoder spi_c
+```
+
+The same input is run through the C and the Python decoder, comparing annotation classes, text, sample ranges, and more. The test tooling requires BUILD_DECODER_TEST to be enabled in the build configuration for the current version; the actual executable path depends on the current build output.
+
+## Boundary tests
+
+- Normal frames, back-to-back frames, and incomplete frames at the start and end of a capture.
+- Different bit orders, rates, channel mappings, and optional parameters.
+- Bad checksums, noise, no input, and abnormal lengths.
+- Protocol fields and sample ranges of stacked decoders.
+
+Reference: `doc/c-decoder-testing.md`.
+
+## A hand-built PWM test baseline
+
+With a 1 MHz sample rate, build one complete active-high period with edges at sample numbers 100, 125, and 200; expect a 25% duty cycle and a 100 µs period. Then test inverted polarity, several consecutive periods, and a truncation at the end. Do not treat a fragment without a closing edge as a complete period.
+
+```bash
+cd libsigrokdecode/tests
+python run_all_tests.py --decoder pwm_c --jobs 1
+```
+
+`--decoder` selects the decoder and `--jobs` sets the number of parallel tasks. The corresponding test data directory must exist before running.
+
+When investigating a difference, check the sample rate, channel mapping, and polarity first, then the annotation class, time range, text format, and values. If both implementations agree but both deviate from the specification, fix the expectation or the implementation rather than merely pursuing agreement.
+
+## Generating bit-packed data by hand
+
+Run the following script inside a newly created empty directory to produce independent test data without overwriting the repository's test cases. Each channel is stored LSB first, with `(sample_count + 7) // 8` bytes per channel.
+
+```python
+import json
+from pathlib import Path
+
+n = 256
+data = bytearray((n + 7) // 8)
+for i in range(100, 125):
+    data[i // 8] |= 1 << (i % 8)
+for i in range(200, 225):
+    data[i // 8] |= 1 << (i % 8)
+Path("input.bin").write_bytes(data)
+Path("config.json").write_text(json.dumps({
+    "decoder": "pwm_c", "samplerate": 1000000,
+    "num_channels": 1, "sample_count": n,
+    "channels": {"data": 0},
+    "options": {"polarity": "active-high"}
+}), encoding="utf-8")
+```
+
+The first complete period is expected to be 25% and 100 µs. The last pulse has no following rising edge, so a second complete period must not be reported. The test program supports `-d`, `-t`, `-f`, `--generate-only`, and `--python`; `C_DECODERS_PATH` and `PY_DECODERS_PATH` explicitly set the plugin directories.
+
+The current test runner groups by start sample number and annotation class, allows a tolerance of 2 on the end sample number, and permits a relative difference of up to 1% for some numeric values. Passing the tests therefore does not mean every field matches byte for byte; protocol output and binary data need separate verification.

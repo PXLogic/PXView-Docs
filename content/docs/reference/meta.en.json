@@ -1,0 +1,12 @@
+{
+  "title": "Technical Reference",
+  "pages": [
+    "index",
+    "mcp-schema",
+    "decoder-schema",
+    "automation",
+    "cli-reference",
+    "python-api",
+    "examples"
+  ]
+}

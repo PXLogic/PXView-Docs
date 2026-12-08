@@ -1,0 +1,33 @@
+---
+title: Trigger Settings
+description: Capture signals when specified conditions occur.
+---
+
+## What is a trigger?
+
+A trigger identifies a signal event of interest, such as a rising or falling edge.
+
+## Internal triggering
+
+Select a trigger type on a supported channel:
+
+- Rising edge: the signal changes from low to high.
+- Falling edge: the signal changes from high to low.
+- High or low level: the signal meets a specified logic-level condition.
+- Either edge: a rising or falling edge occurs.
+
+![Trigger settings](/manual/ug25/p26-04.png)
+
+Some devices support combined triggers across multiple channels. The conditions must satisfy the selected trigger logic.
+
+![Combined triggers](/manual/ug25/p27-00.png)
+
+## External triggering
+
+Devices with a dedicated trigger input can use external triggering to save acquisition channels.
+
+![External trigger](/manual/ug25/p27-05.png)
+
+![External trigger](/manual/ug25/p27-07.png)
+
+If acquisition keeps waiting without producing results, check the input signal, trigger type, and channel configuration.

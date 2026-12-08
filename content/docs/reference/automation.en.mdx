@@ -1,0 +1,32 @@
+---
+title: Automation Tools Guide
+description: Python SDK and CLI automation entry points
+---
+
+## Installation
+
+Run the following command in the pxview-automation source directory:
+
+```powershell
+python -m pip install -e .
+```
+
+Python 3.8 or later is required, with no additional runtime dependencies.
+
+## Three automation interfaces
+
+| Interface | Purpose |
+|---|---|
+| McpClient | Call 45 MCP tools for precise acquisition and configuration control |
+| PXView | High-level capture, decoding, and export wrappers |
+| pxview-cli | Terminal and batch scripts |
+
+## Connect to the service
+
+Start the MCP service in the PXView GUI, or run PXView.exe --headless. The default address is http://127.0.0.1:10110/mcp.
+
+First query devices, then establish a session, select an operating mode, and configure parameters. After acquisition, you can read waveforms and decoded results and export files.
+
+## Technical reference
+
+Use Python's dump_schema method or the CLI dump-schema command to obtain complete tool parameter definitions from the running service.

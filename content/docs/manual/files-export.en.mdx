@@ -1,0 +1,319 @@
+---
+title: File Import and Export
+description: Open and save capture files, import Binary, CSV, VCD, Saleae, and other external waveforms, and export raw data and decoded results.
+---
+
+PXView manages native capture files, external waveform files, and protocol analysis results. Choose the appropriate file operation for the intended use of your data.
+
+## File operations
+
+In the File category at the top of the interface, choose Open, Save, Import, or Export. Protocol decoding results are saved through the table export function in the decoding panel.
+
+![Open, Save, Export, and Import buttons in the PXView File toolbar](/screenshots/files-export/file-toolbar.png)
+
+*The four data file operations in the File category. From left to right, the red arrows point to Open, Save, Export, and Import.*
+
+| Operation | Purpose |
+|---|---|
+| Open | Read an existing PXView or Sigrok capture file |
+| Save | Save a native PXView capture file |
+| Import | Convert an external file into waveforms that can be viewed, measured, and decoded |
+| Export | Convert the current capture data to another format |
+| Protocol export | Write decoded results to a CSV or TXT table |
+
+Opening or importing a file creates a new tab. If a file with the same path is already open, PXView switches to its existing tab. Data in other tabs is not directly replaced.
+
+## Open a capture file
+
+1. Select Open in the File category at the top.
+2. Choose a capture file in the file picker.
+3. Confirm and inspect the waveform in the corresponding tab.
+
+| Format | Description |
+|---|---|
+| .pxl | Native PXView capture file |
+| .sr | Sigrok session archive |
+| .srzip | Sigrok session archive |
+
+Native PXView files can contain captured data, session information, and decoder configurations. Sigrok archives from other tools may not contain PXView-specific decoder configurations. You can add decoders again after opening them.
+
+## Save a capture file
+
+After acquisition finishes, select Save under File. If the device is still capturing, saving stops acquisition first.
+
+1. Confirm the default path in the Save dialog, or click the path button to change the filename and location.
+2. To save a portion of a logic waveform, select start and end cursors.
+3. Click OK and wait for saving to finish.
+
+The file extension is .pxl. The default filename includes the device name, operating mode, and capture time; PXView remembers the last selected directory.
+
+Logic, Analog, DSO, and MSO capture data can be saved in the native format. MSO files support both digital and analog data blocks.
+
+## Native PXL capture format
+
+PXL (.pxl) is PXView's native format for saving and reopening acquisition sessions. Prefer PXL over CSV or Binary alone when you need to retain measurements, continue waveform analysis, or restore decoder configurations.
+
+### Internal file structure
+
+PXL uses a ZIP container. The current save implementation uses header format version 3. Inspect archive entries with any ZIP-compatible tool or read them with the Python standard library.
+
+| Archive entry | Content |
+|---|---|
+| header | INI-style metadata: format version, device mode, sample rate, sample count, channel count, and data block information |
+| session | JSON session configuration, including device and display settings, cursors, and related information |
+| decoders | Protocol decoder configuration for restoring decoders when the file is reopened |
+| cursors | Cursor information, written when available |
+| L-channel/block | Bit-packed samples for a logic channel |
+| A-0/block | Analog sample data block |
+| O-channel/0 | Oscilloscope channel samples |
+
+For example, a capture containing two logic channels may have the following structure:
+
+```text
+capture.pxl
+├── header
+├── session
+├── decoders
+├── cursors
+├── L-0/
+│   └── 0
+└── L-1/
+    └── 0
+```
+
+This illustrates the archive structure. Actual channel numbers, block counts, and optional entries depend on the capture.
+
+### Logic sample data
+
+Each logic channel is saved independently as a bitmap. Each byte represents eight consecutive samples, with the least significant bit corresponding to the earliest sample. Read the logic level of sample n within a channel's data block as follows:
+
+```python
+level = (data[n // 8] >> (n % 8)) & 1
+```
+
+Logic waveforms are saved in blocks; large captures may contain multiple blocks. Analog data follows its sample layout, while DSO data is saved by channel. Do not parse these using the logic bitmap format.
+
+When saving a specified logic cursor range, PXL aligns the start downward to an eight-sample boundary and the end upward (within the actual sample range), matching the byte boundaries of bit-packed data. Sample counts and trigger positions in the header are also adjusted to the saved range.
+
+### Inspect PXL with Python
+
+The script below only reads the archive; it does not modify the capture file. Replace capture.pxl with your actual path.
+
+```python
+from zipfile import ZipFile
+from configparser import ConfigParser
+
+with ZipFile("capture.pxl") as archive:
+    print(archive.namelist())
+    header = ConfigParser(interpolation=None)
+    header.read_string(archive.read("header").decode("utf-8"))
+    print("Format:", header["version"]["version"])
+    print("Sample rate:", header["header"]["samplerate"])
+    print("Total samples:", header["header"]["total samples"])
+
+    if "L-0/0" in archive.namelist():
+        with archive.open("L-0/0") as channel:
+            data = channel.read(16)
+        levels = [
+            (byte >> bit) & 1
+            for byte in data
+            for bit in range(8)
+        ]
+        print("First logic samples:", levels)
+```
+
+When reading large files, process them in blocks and determine the valid range from the sample count in the header. This example demonstrates only the beginning of the first logic data block; it is not a complete PXL parser.
+
+### PXL versus other formats
+
+| Format | Primary use |
+|---|---|
+| PXL | Preserve native capture data and session configuration for reopening in PXView |
+| Binary | Exchange raw digital samples without a header |
+| CSV | Process waveforms with spreadsheets or scripts |
+| VCD | Exchange signal changes between digital simulation and waveform tools |
+| SR / SRZIP | Open Sigrok session archives |
+
+Decoder configurations in a PXL file restore the protocol analysis environment; they are not equivalent to an exported protocol results table. Export decoded results separately if you need independent protocol records.
+
+## Import external waveforms
+
+### Choose an import format
+
+1. Click Import in the File category at the top.
+2. Select an external waveform file in the file picker.
+3. The file type dropdown defaults to automatic detection across supported formats. You can also explicitly select an input format.
+4. If the format has import parameters, confirm them in the parameter dialog.
+5. Click OK. PXView loads the file into a separate tab.
+
+When multiple formats share an extension, explicitly select the format in the dropdown instead of relying solely on automatic detection. This is especially important for raw data without a header.
+
+### Supported input formats
+
+The import list is provided by libsigrok input modules.
+
+| Format | Common extensions | Purpose |
+|---|---|---|
+| Binary | .binary | Digital logic samples without a header |
+| CSV | .csv | Text-based sample data |
+| VCD | .vcd | Digital signal value changes |
+| Saleae | .bin, .sal (when SAL support is enabled) | Saleae data files |
+| RAW analog | .raw, .bin | Analog sample data without a header |
+| ChronoVu LA8/LA16 | .kdt, .kd1 | ChronoVu capture files |
+| LogicPort | .lpf | LogicPort projects |
+| ISF | .isf | Tektronix ISF data |
+| WAV | .wav | Audio waveform data |
+| Trace32_ad | .ad | Lauterbach logic analysis data |
+| Protocol data | .sr-protocol, .protocol, .bin | Generate logic waveforms from protocol data |
+| STF | Extensions provided by the module | Asix Sigma/Omega data (when the STF module is enabled) |
+
+Enabled input modules may vary by build. The file picker displays extensions for currently available modules.
+
+### Binary import
+
+Binary files do not contain header information such as channel definitions and sample rates. Provide the correct acquisition parameters when importing.
+
+| Parameter | Meaning |
+|---|---|
+| Number of logic channels | Number of logic channels in the raw file |
+| Sample rate (Hz) | Sample rate of the original data, in Hz |
+
+For example, for a raw file containing 32 channels sampled at 1 MHz, set the channel count to 32 and the sample rate to 1000000.
+
+PXView appends the channel count and sample rate to Binary export filenames, for example:
+
+```text
+capture-32ch-1000000Hz.binary
+```
+
+When reimporting, parameters in the filename take precedence over the current device's suggested parameters. You can still change them manually. If the raw file does not contain this information, use the actual settings used to generate it.
+
+### CSV import
+
+The CSV input module supports multiple columns of logic data, a single numeric representation column, and column format specifications for parsing different column types.
+
+| Parameter | Meaning |
+|---|---|
+| Column format specs | Specify the data type of each column or ignore unwanted columns |
+| Single column | Read only the specified column, numbered from 1 |
+| First column | Position of the first logic data column, numbered from 1 |
+| Number of logic channels | Number of logic channels |
+| Single format | Numeric format for a single column: bin, hex, oct |
+| Start line | Line number at which to start reading |
+| Header | Use headings from the first processed row as channel names |
+| Samplerate (Hz) | Sample rate |
+| Column separator | Column separator, comma by default |
+| Comment leader character | Comment prefix, semicolon by default |
+
+A typical multi-column digital waveform may use this CSV structure:
+
+```csv
+D0,D1
+0,0
+1,0
+1,1
+0,1
+0,0
+```
+
+For this example, enable Header, set the first column to 1 and the channel count to 2, and enter the actual sample rate. Each row represents the state of two logic channels at one sample instant.
+
+PXView attempts to read Samplerate and Channels information from CSV comment headers generated by itself or compatible tools and automatically fills in the corresponding import parameters. Enter them manually for ordinary CSV files without this information.
+
+Column format specs support more complex column structures. For example, `4-,*l` ignores the first four columns and treats the remaining columns as logic data; `x8` parses a column of eight-bit logic data as hexadecimal.
+
+### VCD import
+
+VCD files record signal names and changes in state over time. The import module can derive the sample rate from the file's timescale.
+
+| Parameter | Description |
+|---|---|
+| Max number of sigrok channels | Maximum channels to create; default 0, no explicit limit |
+| Overwrite Samplerate | When nonzero, override the file's timescale with the specified sample rate |
+| Downsampling factor | Downsampling factor, default 1 |
+| Skip this many initial samples | Start processing at the specified timestamp; defaults to the file's first timestamp |
+| Compress idle periods | Compress idle intervals exceeding the specified timescale ticks |
+
+To preserve original timing relationships, prefer the file's own timescale without overriding its sample rate or compressing idle intervals.
+
+### Saleae and raw analog data
+
+Select the Saleae input format for Saleae files. The module provides options for file format, saving on changes, word size, channel count, and sample rate. Supply the relevant settings for files without metadata.
+
+The RAW analog input format is for analog data without a header. Specify the number of analog channels, sample rate, and data format, including numeric type, signedness, and byte order.
+
+## Export raw waveforms
+
+### Steps
+
+1. Select the tab containing the captured data.
+2. Click Export in the File category at the top. If acquisition is active, PXView stops it first.
+3. Click the path button, select the target format under file type, and confirm the output path.
+4. For logic data, select start and end cursors if needed.
+5. Click OK and wait for the progress indicator to finish.
+
+### Export formats
+
+The GUI allows the following output modules in Logic mode. The actual list is selected from registered libsigrok modules.
+
+| Extension | Format |
+|---|---|
+| .csv | Comma-separated values |
+| .binary | Raw binary logic data |
+| .vcd | Value Change Dump |
+| .bits | Bit text |
+| .hex | Hexadecimal text |
+| .ascii | ASCII waveform text |
+| .chronovu-la8 | ChronoVu format |
+| .ols | Open Logic Sniffer format |
+| .wavedrom | WaveDrom format |
+
+The GUI output format for Analog, DSO, and MSO modes is CSV. Prefer .pxl for saving native mixed-signal data.
+
+Native capture files and exported waveform files are not equivalent. The latter primarily preserve waveform information representable by the target format and may not preserve decoder configurations, cursors, or other session information.
+
+The logic CSV export dialog also offers Original data and Compressed data options. The current libsigrok output implementation does not pass the original-data option through data packets, so selecting one of these radio buttons alone does not guarantee sample-by-sample or compressed encoding.
+
+## Use cursors to limit the data range
+
+Add two cursors in the waveform view and place them at the ends of the signal interval you want to preserve.
+
+In the logic data Save or Export dialog:
+
+- Start cursor: select the beginning of the range.
+- End cursor: select the end of the range.
+- Keep the default “-” option if no cropping is needed.
+
+The two cursors must be different. If their order is reversed, PXView automatically swaps the start and end positions. If both cursors lie outside the data range, a no-data message appears.
+
+## Export protocol decoding results
+
+Protocol decoding export and raw waveform export are different operations. The former saves protocol annotations and analysis records rather than the logic level of each sample.
+
+1. Add a protocol decoder and complete decoding.
+2. Open the results table in the protocol decoding panel.
+3. Select the decoder to export, or choose All to view multiple decoders.
+4. Click the export action in the results table.
+5. Choose CSV or TXT and select the decoding rows to export.
+6. Click OK and choose a file location.
+
+Single-decoder mode selects the first visible decoding row by default. All mode selects visible decoding rows across multiple decoders; column names include the corresponding decoder display names to distinguish different protocols or instances of the same protocol.
+
+Select at least one decoding row.
+
+## Choose a file format
+
+| Purpose | Recommended format |
+|---|---|
+| Preserve a complete capture for later analysis | .pxl |
+| Process waveforms with Python or spreadsheets | .csv |
+| Exchange waveforms with digital simulation tools | .vcd |
+| Store compact raw digital samples | .binary |
+| Exchange files with other logic analysis tools | Format supported by the target tool |
+| Preserve decoded protocol results | Decoded results CSV / TXT |
+
+## Automated export
+
+The MCP export_raw_data tool supports csv, binary, vcd, hex, and bits. Its output parameters differ from GUI file export; decoded table export uses export_data_table_csv.
+
+See the [MCP API Explorer](/en/docs/reference/mcp-schema) and [Python Automation Examples](/en/docs/reference/examples).

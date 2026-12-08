@@ -1,0 +1,40 @@
+---
+title: Interactive Driver Tutorial
+description: Simulate USB enumeration, data transfer, cancellation, and capture termination step by step in your browser.
+---
+
+import { UsbLesson, LayoutLesson, QueueLesson, RawIoLesson, CaptureLesson } from '@/components/hardware-learning';
+
+## Lesson 1: Discover the device
+
+<UsbLesson />
+
+Select USB 2.0, step through the operations, then switch to USB 3.0. The CH32H417 driver recognizes 1A86:5537 and 1A86:5538; the actual link speed comes from `libusb_get_device_speed`. Commands are sent and received over EP1, and logic capture data comes back over EP2 IN.
+
+## Lesson 2: Feed samples into the session
+
+<LayoutLesson />
+
+SPLIT uses 64 bytes to represent 64 two-channel samples; CROSS uses two 8-byte channel blocks to express the same 64 samples. Switch the layout and change the signal period to watch how the buffer changes.
+
+## Lesson 3: Keep the transfer queue full
+
+<QueueLesson />
+
+Pick four slots, start the capture, and perform three completions with resubmission: you receive 192 KiB in total and still have four requests in flight. After requesting a stop, process four cancellation callbacks before all resources can be released.
+
+## Lesson 4: Windows RAW_IO
+
+<RawIoLesson />
+
+With RAW_IO enabled and a maximum packet length of 1024, a 16-byte read does not satisfy the alignment requirement; switching to 1024 bytes does. After RAW_IO is disabled, short reads are no longer bound by that length constraint. This is why PXLogic and CH32H417 disable the default policy before claiming the interface.
+
+## Lesson 5: Finite versus continuous capture
+
+<CaptureLesson />
+
+Buffer mode stops once it reaches the sample capacity; Stream mode keeps accumulating data until the user clicks stop.
+
+These exercises run inside the browser to explain driver mechanics. They do not access the local USB stack and are no substitute for capture tests against real hardware.
+
+Next: [How Hardware Sampling Works](/en/docs/hardware/sampling).

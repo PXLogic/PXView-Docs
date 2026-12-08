@@ -1,0 +1,137 @@
+---
+title: Samples and Time
+description: Understand sample rate, sample numbers, time ranges, and chunked input.
+---
+
+import { PulseLesson } from '@/components/decoder-learning';
+
+## A sample is not a unit of time
+
+The acquisition hardware reads the signal at a fixed sample rate. 1 MHz means one million samples per second, and two adjacent samples are 1 µs apart.
+
+With start sample number ss=100 and end sample number es=125, the width is 25 sampling intervals, that is 25 µs. The formula is: time (seconds) = (es - ss) / samplerate.
+
+<PulseLesson />
+
+## Absolute sample numbers
+
+Python uses `self.samplenum` and C uses `di_samplenum(di)`. They indicate the sample position relative to the start of the capture. The engine may deliver the input to the decoder in several chunks, so do not reset protocol counters or absolute coordinates at the start of each chunk.
+
+## What happens when the sample rate is too low
+
+If a pulse is shorter than the sampling interval it may not be captured at all. The bit center of asynchronous communication may also drift away from the expected sample. A higher sample rate helps you observe short pulses, but it cannot recover a signal that was already lost.
+
+## Exercise
+
+At a 10 MHz sample rate, the pulse width from 1200 to 1250 is 5 µs. Try writing the conversion expression yourself, then continue to [Digital Signals and Edges](/en/docs/decoders/edges).
+
+
+## Example 1: Obtaining the sample rate
+
+The sample rate comes from the acquisition session. Python receives it through `metadata`, and C can query it directly. The Python snippet below belongs to the Decoder class, and the C snippet lives in the decode callback.
+
+### Python
+
+```python
+def reset(self):
+    self.samplerate = None
+
+def metadata(self, key, value):
+    if key == srd.SRD_CONF_SAMPLERATE:
+        self.samplerate = value
+
+def samples_to_us(self, count):
+    if not self.samplerate:
+        raise ValueError('Samplerate required')
+    return count * 1e6 / self.samplerate
+```
+
+### C
+
+```c
+uint64_t rate = c_samplerate(di);
+if (rate == 0)
+    return;
+
+uint64_t count = 25;
+double us = (double)count * 1e6 / rate;
+```
+
+With `rate` equal to 1000000, both give 25.0 µs. In C, convert to double before dividing to avoid integer division truncation.
+
+## Example 2: Measuring the high-level width
+
+The loops below assume channel 0 has been mapped and that the annotation output is registered in `start`.
+
+### Python
+
+```python
+while True:
+    self.wait({0: 'r'})
+    ss = self.samplenum
+    self.wait({0: 'f'})
+    es = self.samplenum
+    width = es - ss
+    self.put(ss, es, self.out_ann,
+             [0, [f'{width} samples']])
+```
+
+### C
+
+```c
+while (1) {
+    if (c_wait(di, CW_R(0), CW_END) != SRD_OK)
+        return;
+    uint64_t ss = di_samplenum(di);
+
+    if (c_wait(di, CW_F(0), CW_END) != SRD_OK)
+        return;
+    uint64_t es = di_samplenum(di);
+
+    char text[64];
+    snprintf(text, sizeof(text), "%" PRIu64 " samples", es - ss);
+    c_put(di, ss, es, out_ann, 0, text);
+}
+```
+
+C needs `stdio.h` and `inttypes.h`; `out_ann` is the registered output ID. Start and end sample numbers must be `uint64_t`, because long captures can exceed the 32-bit range.
+
+| Rising edge | Falling edge | Annotation |
+| --- | --- | --- |
+| 100 | 125 | 25 samples |
+| 160 | 200 | 40 samples |
+| 240 | none | No complete pulse emitted |
+
+## Example 3: Waiting for an absolute sample target
+
+Asynchronous protocols need to read a level at a specific time. For example, at a 1 MHz sample rate and a 100000 baud rate, the center of the UART's first data bit is 15 sampling intervals after the start edge.
+
+### Python
+
+```python
+ss = self.samplenum
+bit = self.samplerate / 100000
+target = ss + round(1.5 * bit)
+delta = target - self.samplenum
+if delta > 0:
+    (rx,) = self.wait({'skip': delta})
+```
+
+### C
+
+```c
+uint64_t ss = di_samplenum(di);
+double bit = (double)c_samplerate(di) / 100000;
+uint64_t target = ss + (uint64_t)llround(1.5 * bit);
+uint64_t now = di_samplenum(di);
+if (target > now) {
+    if (c_wait(di, CW_SKIP(target - now), CW_END) != SRD_OK)
+        return;
+    uint8_t rx = c_pin(di, 0);
+    /* Process RX here. */
+}
+```
+
+C uses `llround` from `math.h`. Do not perform unsigned subtraction directly once the target lies in the past. Compute targets for consecutive bits from the same starting point; see [UART Decoding in Practice](/en/docs/decoders/uart-lab) for details.
+
+Complete pulse-width programs can be downloaded and run from the [Python tutorial](/en/docs/decoders/python-decoder) and the [C tutorial](/en/docs/decoders/c-decoder).

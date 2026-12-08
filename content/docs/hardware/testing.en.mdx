@@ -1,0 +1,39 @@
+---
+title: Testing and Verification
+description: Layer your acceptance checks from offline byte tests up to real hardware captures.
+---
+
+## Level 1: Offline algorithm tests
+
+Download [verify_samples.py](/driver-labs/verify_samples.py) and [ch32_frame.py](/driver-labs/ch32_frame.py), then run:
+
+```bash
+python verify_samples.py
+python ch32_frame.py
+```
+
+They check channel bit packing, SPLIT/CROSS conversion in both directions, block widths, incomplete blocks, and command encoding plus response validation. Expect PASS output.
+
+## Level 2: A virtual driver
+
+Build `tutorial-logic` as described in [Your First Virtual Driver](/en/docs/hardware/tutorial). At 100 kHz with 4096 samples, D0 has a 20 µs period, D1 has a 40 µs period, and the capture window is 40.96 ms.
+
+Test changing the sample rate, finite capture, manual stop, repeated start, and switching devices.
+
+## Level 3: A real USB driver
+
+Run the read-only [usb_probe.py](/driver-labs/usb_probe.py) first to confirm the device descriptor, then capture a known signal in PXView. Test the parameter bounds, USB 2.0/3.0, channel switching, no-trigger cases, unplugging, and reconnection.
+
+| Symptom | What to check first |
+| --- | --- |
+| Device not found | VID/PID, driver registration, enumeration |
+| Device cannot be opened | WinUSB, udev, exclusive use, claim |
+| Wrong waveform | Bit order, unitsize, format, fragments spanning packets |
+| Stop hangs | In-flight requests, cancellation callbacks, event loop |
+| Too few samples | Transfer status, firmware overflow, host bandwidth |
+
+## Automation
+
+You can query devices, configure captures, and export CSV through [MCP](/en/docs/mcp). Verify the device identity first, then use the capture state and the CSV sample count and edge intervals as regression assertions. Stream needs an explicit stop, while a finite capture can be awaited.
+
+Record the test platform, the actual firmware version, USB speed, sample rate, channel count, and sample limit, so that results from different conditions are not compared directly.

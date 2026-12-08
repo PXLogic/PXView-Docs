@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
+import { usePick } from '@/lib/ui-i18n';
 
 export function Mermaid({ chart }: { chart: string }) {
+  const t = usePick();
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
@@ -28,7 +30,7 @@ export function Mermaid({ chart }: { chart: string }) {
           setError('');
         }
       } catch {
-        if (!disposed && current === generation) setError('流程图渲染失败，可查看下方源码。');
+        if (!disposed && current === generation) setError(t(['流程图渲染失败，可查看下方源码。','Diagram rendering failed; the source is shown below.']));
       }
     };
     void render();
@@ -39,6 +41,6 @@ export function Mermaid({ chart }: { chart: string }) {
   return <figure className="not-prose my-6 overflow-hidden rounded-xl border border-fd-border bg-fd-card p-4">
     {error ? <div role="alert"><p className="text-sm">{error}</p><pre className="overflow-auto whitespace-pre-wrap text-xs">{chart}</pre></div> :
       svg ? <div className="flex justify-center overflow-x-auto [&_svg]:h-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} /> :
-      <div className="py-8 text-center text-sm text-fd-muted-foreground">正在加载流程图…</div>}
+      <div className="py-8 text-center text-sm text-fd-muted-foreground">{t(['正在加载流程图…','Loading diagram…'])}</div>}
   </figure>;
 }

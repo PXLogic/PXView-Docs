@@ -1,0 +1,79 @@
+---
+title: CH32H417 Driver in Practice
+description: A real source-reading exercise from device descriptor and command frames to logic data.
+---
+
+import { Mermaid } from '@/components/mermaid';
+import { UsbLesson, QueueLesson } from '@/components/hardware-learning';
+
+This lesson uses `libsigrok/src/hardware/wch-ch32h417` in the repository and follows the real driver's call order. Complete [Your First Virtual Driver](/en/docs/hardware/tutorial) first, then connect a CH32H417 or a WeAct Studio Logic Analyzer V2.
+
+## 1. Establish the device identity
+
+<UsbLesson />
+
+The device table lives in `supported_devices` in `api.c`. The USB 2.0 PID is 5537, the USB 3.0 PID is 5538, and the VID is 1A86; the serial-number prefixes 01 and b5 distinguish the models. Scanning enumerates with libusb and reads string descriptors, and the speed is determined by the actual connection.
+
+Download [usb_probe.py](/driver-labs/usb_probe.py) and run it in a Python environment with a libusb backend configured:
+
+```bash
+python -m pip install pyusb
+python usb_probe.py --vid 1a86 --pid 5538
+```
+
+Use 5537 for USB 2.0. You should see the device identity, interfaces, and endpoint addresses; with no device connected the script prints `No matching USB device`. This script only reads descriptors: it does not claim the device, send acquisition commands, or upgrade firmware.
+
+## 2. Find the sample rate in the configuration table
+
+| Mode | Sample-rate ceiling in source |
+| --- | --- |
+| USB 2.0, 8 channels | 40 MHz |
+| USB 2.0, 16 channels | 20 MHz |
+| USB 3.0 | 200 MHz |
+
+The corresponding tables are in `api.c` and `protocol.c`. The available options should update with the device and mode: `config_list` returns the usable sample rates, `config_set` accepts the chosen value, and `ch32h417_set_logic_params` converts the sample rate into a divider index from the table.
+
+Practice: connect the device in PXView, select 8 and then 16 channels, and compare the sample-rate list under USB 2.0. Do not mistake the divider index for a frequency in Hz.
+
+## 3. Commands and data use different endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| 0x01 OUT | Host sends commands |
+| 0x81 IN | Device returns command responses |
+| 0x82 IN | Logic capture data |
+
+`ch32_usb_open` disables RAW_IO before claim, so the short command handshake is not constrained by packet-length alignment. `ch32_usb_cmd_write`/`read` use synchronous Bulk transfers, while acquisition uses asynchronous transfers.
+
+<Mermaid chart={"sequenceDiagram\n participant H as PXView driver\n participant D as CH32H417\n H->>D: EP1 OUT A0 set logic parameters\n D-->>H: EP1 IN B0 status response\n H->>D: EP1 OUT A2 start acquisition\n loop Sample stream\n D-->>H: EP2 IN logic data\n end\n H->>D: EP1 OUT A3 stop acquisition"} />
+
+## 4. Implement and verify command encoding
+
+`ch32h417_send_command` in `protocol.c` places the command, length, and data in a fixed 64-byte buffer. The response buffer is 32 bytes; the response code for setting parameters is B0.
+
+```text
+OUT: [A0][02][08][divider index][0 ... 0]
+ IN: [B0][length][status][response data ...]
+```
+
+Download [ch32_frame.py](/driver-labs/ch32_frame.py) and run it:
+
+```bash
+python ch32_frame.py
+```
+
+This exercise only builds frames in memory and validates responses; it never sends the example parameters to hardware. It also demonstrates the response length, status code, and command matching checks a new driver should perform.
+
+## 5. Receiving data and stopping
+
+`ch32_usb.h` defines the actual transfer queue as eight slots of 64 KiB each. The completion callback passes `actual_length` bytes to `ch32h417_handle_stream_data` and then resubmits according to the acquisition state.
+
+<QueueLesson />
+
+Read `start`, `receive`, and `stop` in `ch32_usb.c`, and `acquisition_start` and `finish_acquisition` in `protocol.c`. Pay particular attention to the abnormal-exit paths and the in-flight transfer lifecycle: a new driver must not free transfer objects or buffers before the cancellation completion callback arrives.
+
+## 6. Acceptance on real hardware
+
+Connect a digital signal of known frequency and a suitable voltage to the device ground. Choose a low sample rate and a finite sample length, then start the capture. Measure the period and check the channel mapping and sample count; stop mid-capture and capture again, then compare the configuration lists for USB 2.0 and 3.0.
+
+All source paths in this lesson come from the current repository. For new hardware, define endpoints and commands from its own firmware protocol; do not copy CH32H417's device identifiers directly.

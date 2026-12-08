@@ -1,0 +1,275 @@
+---
+title: SPI Decoding in Practice
+description: Understand chip select, CPOL, CPHA, bit order, and byte boundaries.
+---
+
+import { SpiModeLesson } from '@/components/protocol-learning';
+
+import { ByteLesson } from '@/components/decoder-learning';
+
+SPI is a synchronous serial interface. The clock determines the sampling position and chip select determines the frame boundaries. Start by implementing a teaching decoder for CLK, MOSI, and an active-low CS, then extend it toward real devices.
+
+[Download the complete SPI teaching module](/spi_lesson.zip) · [Download the test waveform generator script](/protocol_lesson_test.py)
+
+## 1. Starting from Mode 0
+
+CPOL=0 means the clock idles low; CPHA=0 means data is sampled on the first edge. Mode 0 therefore reads data on the rising edge, and the transmitter typically changes data on the falling edge.
+
+<ByteLesson />
+
+<SpiModeLesson />
+
+## 2. Deriving the four modes
+
+| Mode | CPOL | CPHA | First edge | Sampling edge |
+| --- | --- | --- | --- | --- |
+| 0 | 0 | 0 | Rising | Rising |
+| 1 | 0 | 1 | Rising | Falling |
+| 2 | 1 | 0 | Falling | Falling |
+| 3 | 1 | 1 | Falling | Rising |
+
+CPHA=0 uses the leading edge and CPHA=1 uses the trailing edge. One expression selects the sampling edge:
+
+```python
+edge = 'r' if self.options['cpol'] == self.options['cpha'] else 'f'
+```
+
+## 3. Chip select and state reset
+
+Define the required channels CLK, MOSI, and CS with indices 0, 1, and 2. Read the initial levels first:
+
+```python
+clk, mosi, cs = self.wait({})
+self.active = cs == 0
+```
+
+Wait for both chip-select changes and the clock sampling edge while selected:
+
+```python
+clk, mosi, cs = self.wait([{2: 'e'}, {0: edge, 2: 'l'}])
+if self.matched & 1:
+    if cs:
+        if self.count:
+            self.put(self.ss, self.samplenum, self.out,
+                     [1, ['Partial byte']])
+        self.active = False
+    else:
+        self.active = True
+    self.count = self.value = 0
+    continue
+```
+
+Chip-select changes are handled first. If chip select is released before eight bits have arrived, report a partial byte. The teaching module starts reading when the line is already selected at the start of the capture, but a real protocol may need to wait for the next explicit chip-select boundary before resynchronizing.
+
+## 4. Assembling the data
+
+```python
+if self.count == 0:
+    self.ss = self.samplenum
+if self.options['bitorder'] == 'msb':
+    self.value = (self.value << 1) | mosi
+else:
+    self.value |= mosi << self.count
+self.count += 1
+if self.count == 8:
+    self.put(self.ss, self.samplenum, self.out,
+             [0, [f'0x{self.value:02X}']])
+    self.count = self.value = 0
+```
+
+Record the sample number of the first bit and emit the byte once the last bit has arrived. For 0x96, MSB first sends the bits as 10010110 and LSB first as 01101001.
+
+## 5. Verifying the four modes
+
+The test script generates a separate input for each CPOL/CPHA and bit-order combination. With CPHA=1 the data changes on the leading edge and is stable on the trailing edge; with CPHA=0 it is stable before the leading edge.
+
+Run the eight `spi_lesson` cases as described in [Protocol Test Cases](/en/docs/decoders/protocol-tests). All four modes × two bit orders output 0x96, and all eight tests pass.
+
+## 6. Extending it to real SPI
+
+Add MISO, an optional CS, configurable active polarity, a configurable word length, and structured protocol output. Bidirectional data should be sampled at the same instants but assembled separately. The SPI output can then be consumed by upper device protocols such as SPI Flash.
+
+See `libsigrokdecode/decoders/spi/pd.py`, `c_decoders/spi_c.c`, and [Protocol Stacking](/en/docs/decoders/stacking).
+
+## Complete source
+
+<details>
+<summary>Expand pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'spi_lesson'
+    name = 'SPI lesson'
+    longname = 'SPI lesson'
+    desc = 'Educational SPI lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'clk', 'name': 'CLK', 'desc': 'CLK'}, {'id': 'mosi', 'name': 'MOSI', 'desc': 'MOSI'}, {'id': 'cs', 'name': 'CS', 'desc': 'CS'})
+    options = ({'id': 'cpol', 'desc': 'Clock polarity', 'default': 0, 'values': (0, 1)}, {'id': 'cpha', 'desc': 'Clock phase', 'default': 0, 'values': (0, 1)}, {'id': 'bitorder', 'desc': 'Bit order', 'default': 'msb', 'values': ('msb', 'lsb')})
+    annotations = (('data', 'Data'), ('error', 'Error'))
+    annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.active = False
+        self.count = 0
+        self.value = 0
+        self.ss = 0
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        edge = 'r' if self.options['cpol'] == self.options['cpha'] else 'f'
+        clk, mosi, cs = self.wait({})
+        self.active = cs == 0
+        while True:
+            clk, mosi, cs = self.wait([{2: 'e'}, {0: edge, 2: 'l'}])
+            if self.matched & 1:
+                if cs:
+                    if self.count:
+                        self.put(self.ss, self.samplenum, self.out, [1, ['Partial byte']])
+                    self.active = False
+                else:
+                    self.active = True
+                self.count = self.value = 0
+                continue
+            if not self.active:
+                continue
+            if self.count == 0:
+                self.ss = self.samplenum
+            if self.options['bitorder'] == 'msb':
+                self.value = (self.value << 1) | mosi
+            else:
+                self.value |= mosi << self.count
+            self.count += 1
+            if self.count == 8:
+                self.put(self.ss, self.samplenum, self.out, [0, [f'0x{self.value:02X}']])
+                self.count = self.value = 0
+```
+
+</details>
+
+## Native C implementation
+
+[Download the complete C source](/spi_lesson_c.c). Use the same channels, protocol configuration, and annotation classes, and build it as described in the [C Decoder Quick Start](/en/docs/decoders/c-decoder), or with the standalone build command from [Protocol Test Cases](/en/docs/decoders/protocol-tests).
+
+<details>
+<summary>Expand the complete C source</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"clk", "CLK", "CLK", 0, SRD_CHANNEL_SCLK, NULL},
+    {"mosi", "MOSI", "MOSI", 1, SRD_CHANNEL_SDATA, NULL},
+    {"cs", "CS", "CS", 2, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", row_0, 1},
+    {"error", "Error", row_1, 1}
+};
+static struct srd_decoder_option options[] = {
+    {"cpol", NULL, "Clock polarity", NULL, NULL},
+    {"cpha", NULL, "Clock phase", NULL, NULL},
+    {"bitorder", NULL, "Bit order", NULL, NULL},
+};
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "spi_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int rising = c_opt_int(di, "cpol", 0) == c_opt_int(di, "cpha", 0);
+    int msb = strcmp(c_opt_str(di, "bitorder", "msb"), "msb") == 0;
+    if (c_wait(di, CW_SKIP(0), CW_END) != SRD_OK) return;
+    int active = c_pin(di, 2) == 0, count = 0;
+    unsigned value = 0;
+    uint64_t ss = 0;
+    while (1) {
+        int ret = rising ?
+            c_wait(di, CW_E(2), CW_OR, CW_R(0), CW_L(2), CW_END) :
+            c_wait(di, CW_E(2), CW_OR, CW_F(0), CW_L(2), CW_END);
+        if (ret != SRD_OK) return;
+        if (di_matched(di) & 1) {
+            if (c_pin(di, 2)) {
+                if (count) c_put(di, ss, di_samplenum(di), s->out, 1, "Partial byte");
+                active = 0;
+            } else active = 1;
+            count = value = 0;
+            continue;
+        }
+        if (!active) continue;
+        if (!count) ss = di_samplenum(di);
+        unsigned bit = c_pin(di, 1);
+        if (msb) value = (value << 1) | bit;
+        else value |= bit << count;
+        if (++count == 8) {
+            char text[16];
+            snprintf(text, sizeof(text), "0x%02X", value);
+            c_put(di, ss, di_samplenum(di), s->out, 0, text);
+            count = value = 0;
+        }
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "spi_lesson_c", .name = "SPI lesson (C)", .longname = "SPI lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 3,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 2,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .options = options, .num_options = 3,
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+    if (!options[0].def) {
+        options[0].def = g_variant_new_int64(0);
+        options[1].def = g_variant_new_int64(0);
+        options[2].def = g_variant_new_string("msb");
+    }
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

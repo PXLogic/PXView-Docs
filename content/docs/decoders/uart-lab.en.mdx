@@ -1,0 +1,259 @@
+---
+title: UART Decoding in Practice
+description: From start bits and bit-center sampling to 8N1 bytes and error detection.
+---
+
+import { UartLesson } from '@/components/protocol-learning';
+
+UART does not transmit a clock, so the receiver must derive each bit's sampling time from the baud rate and the start edge. This section implements a teaching decoder for a single RX line, 8 data bits, no parity, and 1 stop bit (8N1).
+
+[Download the complete UART teaching module](/uart_lesson.zip) · [Download the test waveform generator script](/protocol_lesson_test.py)
+
+## 1. Understanding a frame
+
+With 100000 baud and a 1 MHz sample rate, each bit spans 10 sampling intervals. When 0x96 is sent, the data bits arrive least significant first:
+
+```text
+Idle  START  D0 D1 D2 D3 D4 D5 D6 D7 STOP
+  1     0     0  1  1  0  1  0  0  1   1
+        ↑
+        start falling edge ss = 20
+```
+
+| Field | Sample center relative to start | Sample number in this example |
+| --- | --- | --- |
+| Start bit | 0.5 × bit | 25 |
+| D0 | 1.5 × bit | 35 |
+| D7 | 8.5 × bit | 105 |
+| Stop bit | 9.5 × bit | 115 |
+
+The sample center is farthest from the edge, which helps tolerate clock deviation between transmitter and receiver. Do not repeatedly accumulate individually rounded per-bit widths, or you may build up cumulative error.
+
+<UartLesson />
+
+## 2. Define the input and configuration
+
+Create an `uart_lesson/` directory and write the files following the module structure of the [first Python decoder](/en/docs/decoders/python-decoder). Use one RX channel and an integer baud-rate option:
+
+```python
+channels = ({'id': 'rx', 'name': 'RX', 'desc': 'RX'},)
+options = ({'id': 'baudrate', 'desc': 'Baud rate',
+            'default': 100000},)
+annotations = (('data', 'Data'), ('error', 'Error'))
+annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+```
+
+`metadata` stores the sample rate; `start` registers OUTPUT_ANN. Dividing the sample rate by the baud rate gives the number of sampling intervals per bit. The teaching module requires at least four samples per bit.
+
+## 3. Confirm the start bit
+
+```python
+self.wait({0: 'f'})
+ss = self.samplenum
+(start,) = self.wait({'skip': round(bit / 2)})
+if start != 0:
+    continue
+```
+
+The falling edge is only a candidate start. If the signal has already returned high half a bit later, abandon this candidate frame.
+
+## 4. Sample at absolute target positions
+
+```python
+value = 0
+for i in range(8):
+    target = ss + round((1.5 + i) * bit)
+    (pin,) = self.wait({'skip': target - self.samplenum})
+    value |= pin << i
+```
+
+LSB first uses a left shift by `i` to put the bit in its correct position in the byte. Every sampling target is computed from the original `ss`, avoiding per-bit rounding accumulation.
+
+## 5. Check the stop bit
+
+```python
+target = ss + round(9.5 * bit)
+(stop,) = self.wait({'skip': target - self.samplenum})
+self.put(ss, self.samplenum, self.out,
+         [0 if stop else 1,
+          [f'0x{value:02X}' if stop else 'Invalid stop bit']])
+```
+
+A low stop bit means a framing error, so the annotation goes to the Error row. In this example the annotation range ends at the stop-bit center, not at the end of the full stop bit.
+
+## 6. Import and test
+
+Extract the ZIP into a separate directory and import the `uart_lesson` folder through the user decoder menu. Set the baud rate and map RX.
+
+Run the `uart_lesson_ok` and `uart_lesson_bad_stop` cases as described in [Protocol Test Cases](/en/docs/decoders/protocol-tests):
+
+| Scenario | Expected annotation | Test |
+| --- | --- | --- |
+| Normal 8N1 | 0x96 | PASS |
+| Stop bit low | Invalid stop bit | PASS |
+
+## 7. Extending it to a real UART
+
+Add configurable data bits, parity, inverted input, multiple stop bits, independent RX/TX state, and BREAK detection. For bidirectional communication you cannot block serially waiting for one complete frame on one side; maintain independent state and sampling targets per direction and combine the wait conditions.
+
+The repository's `libsigrokdecode/decoders/uart/pd.py` and `c_decoders/uart_c.c` provide complete UART implementations. Use the [Decoder Explorer](/en/docs/reference/decoder-schema) to see the supported channels and parameters.
+
+## Complete source
+
+<details>
+<summary>Expand pd.py</summary>
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'uart_lesson'
+    name = 'UART lesson'
+    longname = 'UART lesson'
+    desc = 'Educational UART lesson'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+    channels = ({'id': 'rx', 'name': 'RX', 'desc': 'RX'},)
+    options = ({'id': 'baudrate', 'desc': 'Baud rate', 'default': 100000},)
+    annotations = (('data', 'Data'), ('error', 'Error'))
+    annotation_rows = (('data', 'Data', (0,)), ('error', 'Error', (1,)))
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.samplerate = None
+    def metadata(self, key, value):
+        if key == srd.SRD_CONF_SAMPLERATE:
+            self.samplerate = value
+    def start(self):
+        self.out = self.register(srd.OUTPUT_ANN)
+    def decode(self):
+        baud = self.options['baudrate']
+        if not self.samplerate or baud <= 0 or self.samplerate < 4 * baud:
+            raise ValueError('Require at least four samples per bit')
+        bit = self.samplerate / baud
+        while True:
+            self.wait({0: 'f'})
+            ss = self.samplenum
+            (start,) = self.wait({'skip': round(bit / 2)})
+            if start != 0:
+                continue
+            value = 0
+            for i in range(8):
+                target = ss + round((1.5 + i) * bit)
+                (pin,) = self.wait({'skip': target - self.samplenum})
+                value |= pin << i
+            target = ss + round(9.5 * bit)
+            (stop,) = self.wait({'skip': target - self.samplenum})
+            self.put(ss, self.samplenum, self.out,
+                     [0 if stop else 1, [f'0x{value:02X}' if stop else 'Invalid stop bit']])
+```
+
+</details>
+
+## Native C implementation
+
+[Download the complete C source](/uart_lesson_c.c). Use the same channels, protocol configuration, and annotation classes, and build it as described in the [C Decoder Quick Start](/en/docs/decoders/c-decoder), or with the standalone build command from [Protocol Test Cases](/en/docs/decoders/protocol-tests).
+
+<details>
+<summary>Expand the complete C source</summary>
+
+```c
+#include "libsigrokdecode.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+typedef struct { int out; } lesson_state;
+static struct srd_channel channels[] = {
+    {"rx", "RX", "RX", 0, SRD_CHANNEL_SDATA, NULL}
+};
+static const char *inputs[] = {"logic", NULL};
+static const char *tags[] = {"Util", NULL};
+static const char *labels[][3] = {
+    {"", "data", "Data"},
+    {"", "error", "Error"}
+};
+static const int row_0[] = {0};
+static const int row_1[] = {1};
+static const struct srd_c_ann_row rows[] = {
+    {"data", "Data", row_0, 1},
+    {"error", "Error", row_1, 1}
+};
+static struct srd_decoder_option options[] = {
+    {"baudrate", NULL, "Baud rate", NULL, NULL},
+};
+static void reset(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s) {
+        s = calloc(1, sizeof(*s));
+        if (!s) return;
+        c_decoder_set_private(di, s);
+    }
+    s->out = -1;
+}
+static void start(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (s) s->out = c_reg_out(di, SRD_OUTPUT_ANN, "uart_lesson_c");
+}
+static void destroy(struct srd_decoder_inst *di)
+{
+    free(c_decoder_get_private(di));
+    c_decoder_set_private(di, NULL);
+}
+static void decode(struct srd_decoder_inst *di)
+{
+    lesson_state *s = c_decoder_get_private(di);
+    if (!s || s->out < 0) return;
+    int64_t baud = c_opt_int(di, "baudrate", 100000);
+    uint64_t rate = c_samplerate(di);
+    if (baud <= 0 || !rate || (double)rate / baud < 4) return;
+    double bit = (double)rate / baud;
+    while (1) {
+        if (c_wait(di, CW_F(0), CW_END) != SRD_OK) return;
+        uint64_t ss = di_samplenum(di);
+        if (c_wait(di, CW_SKIP((uint64_t)llround(bit / 2)), CW_END) != SRD_OK) return;
+        if (c_pin(di, 0) != 0) continue;
+        unsigned value = 0;
+        for (int i = 0; i < 8; ++i) {
+            uint64_t target = ss + (uint64_t)llround((1.5 + i) * bit);
+            if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK) return;
+            value |= (unsigned)c_pin(di, 0) << i;
+        }
+        uint64_t target = ss + (uint64_t)llround(9.5 * bit);
+        if (c_wait(di, CW_SKIP(target - di_samplenum(di)), CW_END) != SRD_OK) return;
+        char text[16];
+        snprintf(text, sizeof(text), "0x%02X", value);
+        int stop = c_pin(di, 0);
+        c_put(di, ss, di_samplenum(di), s->out, stop ? 0 : 1,
+              stop ? text : "Invalid stop bit");
+    }
+}
+static struct srd_c_decoder def = {
+    .id = "uart_lesson_c", .name = "UART lesson (C)", .longname = "UART lesson (C)",
+    .desc = "Educational protocol decoder", .license = "gplv2+",
+    .channels = channels, .num_channels = 1,
+    .inputs = inputs, .num_inputs = 1, .tags = tags, .num_tags = 1,
+    .ann_labels = labels, .num_annotations = 2,
+    .annotation_rows = rows, .num_annotation_rows = 2,
+    .options = options, .num_options = 1,
+    .state_size = sizeof(lesson_state), .reset = reset, .start = start,
+    .decode = decode, .destroy = destroy
+};
+SRD_C_DECODER_EXPORT struct srd_c_decoder *srd_c_decoder_entry(void)
+{
+    if (!options[0].def) options[0].def = g_variant_new_int64(100000);
+    return &def;
+}
+SRD_C_DECODER_EXPORT int srd_c_decoder_api_version(void)
+{
+    return SRD_C_DECODER_API_VERSION;
+}
+```
+
+</details>

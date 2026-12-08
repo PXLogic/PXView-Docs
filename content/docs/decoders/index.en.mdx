@@ -1,0 +1,93 @@
+---
+title: "Decoder Overview"
+description: "From sigrok's history to PXView's Python and native C protocol decoding architecture"
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## Start here
+
+New to this? Read [Quick Start](/en/docs/decoders/quick-start), run an example, then complete the two exercises in the [Interactive Decoder Tutorial](/en/docs/decoders/tutorial). After learning about [Samples and Time](/en/docs/decoders/samples) and [Digital Signals and Edges](/en/docs/decoders/edges), choose the Python or the C path.
+
+## Where libsigrokdecode comes from
+
+sigrok is a cross-platform open source signal analysis software project whose goal is to let different instruments — logic analyzers, oscilloscopes, multimeters — share acquisition, data processing, and protocol analysis capabilities. It is not a single GUI application but a set of libraries and frontends that can be combined.
+
+Within it, libsigrok handles hardware, acquisition, and data input/output; libsigrokdecode is a separate C decoding engine that was originally designed to run protocol decoders (PDs) by embedding a Python interpreter. PulseView is one of the graphical frontends. DSView likewise inherits the sigrok system, and PXView continues development on this technology base. Do not treat libsigrok, libsigrokdecode, PulseView, and PXView as the same project.
+
+The local libsigrokdecode/README states explicitly that the original libsigrokdecode is a shared library written in C while the PDs themselves are written in Python. That does not mean original sigrok already supported PXView's native C DLL decoders.
+
+**PXView's libsigrokdecode fully retains and remains compatible with upstream libsigrokdecode's Python decoder API 3, and additionally extends it with a native C decoder API 4.** C decoders are an incremental extension, not a replacement for Python decoders. A Python decoder that conforms to upstream API 3 usually works in PXView without porting it to C or changing its interface; third-party module dependencies, version differences, and individual implementations still need real verification.
+
+## Historical background
+
+| Date | Event |
+| --- | --- |
+| April 2010 | Upstream Git history already contains early attempts at an I2C decoder |
+| 10 January 2012 | Upstream commit 7ce7775 implements stacked protocol decoders |
+| 17 April 2012 | First official libsigrokdecode 0.1.0 release |
+| 6 May 2014 | 0.3.0 released |
+| 29 January 2016 | 0.4.0 released |
+| 12 June 2017 | 0.5.0 released with incompatible changes to the public C API |
+| 12 September 2018 | 0.5.2 released, public C API remains compatible |
+| 5 July 2026 | PXView fork commit 0eded07 introduces 215 C decoders and the API framework |
+| 19 August 2026 | Commit 19cb55a optimizes batch annotation delivery |
+| 3 November 2026 | Commit f92c34f adds user decoder paths, rescanning, and conflict handling |
+
+Upstream development continued after the 0.5.2 release. The current repository's .gitmodules points at the `pxview-fork` branch of [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode), which inherits the [sigrok upstream](https://sigrok.org/wiki/Libsigrokdecode) history. The native C decoder subsystem is a PXView project extension; it is not a C DLL framework that DreamSourceLab or upstream sigrok already had.
+
+## Three version numbers you should not confuse
+
+| Version concept | Defined in the current source | Meaning |
+| --- | --- | --- |
+| Library package version | 0.6.0-git | libsigrokdecode/version.h |
+| Python PD API | 3 | Python Decoder.api_version |
+| Native C PD API | 4 | SRD_C_DECODER_API_VERSION and MIN_VERSION |
+
+The library version and the decoder interface version are different things. Python API 3 and native C API 4 are used side by side. A native C DLL needs a decoding engine that supports that interface.
+
+## From samples to display
+
+<Mermaid chart={"flowchart TD\n A[Logic analyzer / capture file] --> B[libsigrok and the PXView sample data layer]\n B --> C[libsigrokdecode session]\n C --> D[Python PD API 3]\n C --> E[Native C PD API 4]\n D --> F[Annotations or protocol data]\n E --> F\n F --> G[PXView waveform and decode table]\n F --> H[Upper-layer protocol decoder]"} />
+
+Sample data is logic levels ordered in time; a decoder does not resample the hardware, it consumes this data and interprets the signal according to clocks, edges, bit order, and state machines. An annotation contains the start and end sample numbers, its category, and display text, and the GUI then places it at the corresponding time position.
+
+The frontend initializes the engine, creates an `srd_session` and decoder instances, configures channels and options, and passes in the sample rate and sample data; the engine manages execution, protocol stacking, result callbacks, and termination. Two decoder instances can use the same definition but must have independent state.
+
+## How the two kinds of decoder work
+
+| Item | Python PD | C PD |
+| --- | --- | --- |
+| Source location | libsigrokdecode/decoders/ | libsigrokdecode/c_decoders/ |
+| Delivered as | Module directory containing `__init__.py` and `pd.py` | Windows DLL / SO module on other platforms |
+| Loading | Python module import | LoadLibrary / dlopen, checking the export entry and version |
+| Waiting for samples | self.wait | c_wait |
+| Emitting annotations | self.put | c_put |
+| Protocol stacking | Python protocol objects | c_proto and decode_upper |
+| Best for | Fast prototyping, reusing the ecosystem | Native execution, high throughput, optimized hot paths |
+
+C decoders execute native code directly, while Python decoders execute through the Python interpreter. Both share the engine's session and result model and support same-language stacking plus Python→C bridging; C→Python is not supported. See [Protocol Stacking](/en/docs/decoders/stacking) for details.
+
+## Source map
+
+| File | Purpose |
+| --- | --- |
+| libsigrokdecode/srd.c | Engine initialization and search paths |
+| libsigrokdecode/decoder.c | Loading Python modules, native modules, and registration metadata |
+| libsigrokdecode/module_sigrokdecode.c, type_decoder.c | Python module and Decoder type interfaces |
+| libsigrokdecode/session.c, instance.c | Sessions, instances, sample waiting, and lifecycle |
+| libsigrokdecode/c_decoder_api.c | Native C wait, output, and protocol interfaces |
+| libsigrokdecode/libsigrokdecode.h | Public types, functions, and the C API version |
+| libsigrokdecode/dll_registry.c | Native module load records |
+| libsigrokdecode/ann_batch.c | Batch annotation delivery |
+| CMake/decoders.cmake | PXView C modules and test targets |
+| PXView/pv/core/appcontrol.cpp | Application initialization and decoder search |
+| PXView/pv/data/stack/decoderstack.cpp | Frontend decode stack |
+
+## Choosing your learning path
+
+Regular users should start with [Protocol Decoding](/en/docs/manual/decode) and the [**Decoder Explorer**](/en/docs/reference/decoder-schema). Developers can start from [Writing a C Decoder Step by Step](/en/docs/decoders/c-decoder) or [Python Decoder Development](/en/docs/decoders/python-decoder), then read [C API v4](/en/docs/decoders/c-api), [Developing from a Protocol Specification](/en/docs/decoders/from-spec), [Protocol Stacking](/en/docs/decoders/stacking), [Building and Loading](/en/docs/decoders/build), and [Testing and Verification](/en/docs/decoders/testing).
+
+The original library README states that the project as a whole is GPLv3+ with some individual sources under GPLv2+; keep the corresponding copyright and license when contributing code. The Autotools build commands in the upstream README belong to the upstream workflow; PXView should use the CMake build rules in the current repository's AGENTS.md.
+
+Sources: the local libsigrokdecode/README, NEWS, version.h, Git history, .gitmodules, AGENTS.md, doc/c-decoder-guide.md, and the implementation files listed above.

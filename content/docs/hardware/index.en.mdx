@@ -1,0 +1,59 @@
+---
+title: Device Driver Overview
+description: From the sigrok device abstraction to PXView's cross-platform logic analyzer driver development.
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+## Start here
+
+Just want to connect an instrument? Read [Device Compatibility and USB Communication](/en/docs/hardware/connection). Writing your first driver? Work through [Quick Start](/en/docs/hardware/quick-start) and the [Interactive Driver Tutorial](/en/docs/hardware/interactive) first, then learn about hardware sampling, USB communication, and the data layout. Developers who already know C can go straight to [Your First Virtual Driver](/en/docs/hardware/tutorial).
+
+## Where libsigrok comes from
+
+sigrok splits device acquisition, data formats, and protocol decoding into separate libraries and frontends. libsigrok is written in C and handles device discovery, configuration, acquisition, and file input/output; libsigrokdecode consumes the captured data and interprets protocols; PulseView, DSView, and PXView each provide a different application experience.
+
+PXView inherited DSView's acquisition architecture early on and later migrated to the libsigrok 0.6.0 technology base. The repository's .gitmodules points at the `pxview-fork` branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). That branch keeps the upstream device driver system while adding PXLogic hardware support, compatibility configuration keys, a channel-blocked data layout, and integrations for drivers such as CH32H417 and Sipeed.
+
+| Stage | Change |
+| --- | --- |
+| sigrok upstream | Established the unified driver callbacks, configuration keys, acquisition packets, and session model |
+| 12 June 2017 | libsigrok 0.5.0 released with incompatible changes to the public API; NEWS records the addition of logic analyzers such as DSLogic |
+| DSView / early PXView | Extended acquisition modes and the data layout around dedicated logic analysis hardware |
+| Current PXView | Built on 0.6.0, statically links drivers, unifies Core, GUI, and automation interfaces; uses a customized libusb on Windows |
+
+The library package version 0.6.0 and `api_version = 1` in the driver callbacks are different concepts. Do not confuse libsigrok's driver API with libsigrokdecode's Python API 3 and C API 4.
+
+## From device to waveform
+
+<Mermaid chart={"flowchart TD\n A[Logic inputs and sampling clock] --> B[MCU or FPGA]\n B --> C[Device firmware and USB endpoints]\n C --> D[libusb]\n D --> E[libsigrok driver]\n E --> F[Session packets]\n F --> G[PXView Core]\n G --> H[Waveform and measurements]\n G --> I[libsigrokdecode]"} />
+
+A driver is not responsible for drawing waveforms or decoding UART. It is responsible for handing the data the hardware actually acquired, together with its timing, channel, and trigger information, to the unified session. The core layer handles storage and analysis.
+
+## Learning path
+
+| Stage | What you build |
+| --- | --- |
+| [Quick Start](/en/docs/hardware/quick-start) | Observe a known set of samples in the browser and in the demo |
+| [Interactive Driver Tutorial](/en/docs/hardware/interactive) | Complete exercises on device enumeration, bit packing, async cancellation, and RAW_IO |
+| [Your First Virtual Driver](/en/docs/hardware/tutorial) | Compile `tutorial-logic` and output a predictable eight-channel waveform |
+| [USB Device Driver Development](/en/docs/hardware/usb-driver) | Enumerate a real device with a read-only script and study an actual USB driver |
+| [CH32H417 in Practice](/en/docs/hardware/ch32-lab) | Trace device parameters, command endpoints, and acquired data |
+| [Testing and Verification](/en/docs/hardware/testing) | Build regression tests from sample counts, bit order, and periods |
+
+## Source map
+
+| File | Responsibility |
+| --- | --- |
+| libsigrok/include/libsigrok/libsigrok.h | Public types, data formats, and configuration keys |
+| libsigrok/src/libsigrok-internal.h | Driver registration and private helper APIs |
+| libsigrok/src/hwdriver.c, std.c | Configuration validation and standard driver helpers |
+| libsigrok/src/session.c, usb.c | Sessions, USB event sources, and data delivery |
+| libsigrok/src/hardware/demo | Virtual devices and software triggering |
+| libsigrok/src/hardware/fx2lafw | Upstream USB streaming acquisition |
+| libsigrok/src/hardware/pxlogic | PXLogic native driver |
+| libsigrok/src/hardware/wch-ch32h417 | CH32H417 devices and USB communication |
+| libsigrok/CMakeLists.txt | Automatic source collection and static library build |
+| libusb/libusb/os/windows_usb.c | Windows USB backend and RAW_IO policy |
+
+Sources: the repository's libsigrok/README, NEWS, HACKING, .gitmodules, CMakeLists.txt, and the implementations listed above.

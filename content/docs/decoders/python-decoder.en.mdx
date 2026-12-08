@@ -1,0 +1,264 @@
+---
+title: "Python Decoder Development"
+description: "Write, import, configure, and test an upstream API 3 Python protocol decoder from scratch"
+---
+
+import { Mermaid } from '@/components/mermaid';
+
+PXView's libsigrokdecode is compatible with upstream's Python decoder API 3. Python decoders are loaded by the interpreter embedded in the engine, so there is no DLL to compile and no need to port existing Python protocols to C.
+
+This chapter writes a pulse-width measurement decoder, `pulse_demo`, from scratch, then covers configuration options, sample rate, protocol stacking, and testing. You can download the [complete Python module ZIP](/pulse_demo_python.zip).
+
+## 1. Prepare the directory
+
+Create the following structure in a separate working directory:
+
+```text
+pulse_demo/
+  __init__.py
+  pd.py
+```
+
+If you want the decoder to live in the project sources, the directory is `libsigrokdecode/decoders/pulse_demo/`. For your own use only, import this directory through the PXView protocol decoder panel without touching the main project.
+
+`sigrokdecode` is the Python module provided by the decoding engine, not an ordinary pip package. Running `pd.py` directly does not start protocol decoding, because the sample input, wait conditions, and output callbacks are all supplied by the engine.
+
+## 2. Define the protocol behavior
+
+This example has a single DATA input. A rising edge starts a pulse and a falling edge ends it, and the decoder emits the number of samples the high level lasts.
+
+```text
+DATA  ________|‾‾‾‾‾|________|‾‾‾‾‾‾‾|_____|‾‾...
+sample       100   125      160     200   240
+annotation   [25 samples]   [40 samples]   (none)
+```
+
+<Mermaid chart={"flowchart TD\n A[Wait for rising edge] --> B[Save start ss]\n B --> C[Wait for falling edge]\n C --> D[Save end es]\n D --> E[Emit es - ss]\n E --> A"} />
+
+A partial pulse that is already high when the capture starts is not counted, and a pulse with no falling edge at the end is not emitted either.
+
+## 3. Write the module entry point
+
+`__init__.py` exports the Decoder class to the loader:
+
+```python title="__init__.py"
+"""Educational pulse width decoder."""
+from .pd import Decoder
+```
+
+## 4. Write the class attributes
+
+In `pd.py`, import the engine module and define the protocol description. The engine reads these attributes at load time to build the decoder list, the channel configuration, and the parameter UI.
+
+```python title="pd.py"
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    id = 'pulse_demo'
+    name = 'Pulse demo'
+    longname = 'High pulse width demo'
+    desc = 'Measure high pulse width in samples.'
+    license = 'gplv2+'
+    inputs = ['logic']
+    outputs = []
+    tags = ['Util']
+```
+
+| Attribute | Purpose |
+| --- | --- |
+| api_version | Python PD interface version 3 |
+| id | Unique protocol ID, used for lookup, adding, and stacking |
+| name / longname | Short and full names |
+| desc | Description of the protocol's purpose |
+| license | Source license |
+| inputs | Raw samples or the name of a lower protocol |
+| outputs | Protocol names offered to upper decoders |
+| tags | Decoder category |
+
+The class attributes and methods in the following steps also go inside the Decoder class, keeping four-space indentation.
+
+## 5. Define input channels and display rows
+
+```python
+    channels = (
+        {'id': 'data', 'name': 'Data', 'desc': 'Pulse input'},
+    )
+    annotations = (('width', 'Width'),)
+    annotation_rows = (('width', 'Width', (0,)),)
+```
+
+The order in `channels` determines the internal channel numbering, so Data is 0 here. The hardware channel is mapped by the user in the UI and should not be hard-coded.
+
+The index into `annotations` determines the annotation category number; `annotation_rows` assigns categories to display rows. This example has only category 0 and one Width row. A single-element tuple must keep its trailing comma.
+
+## 6. Initialize state and outputs
+
+```python
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.out_ann = None
+
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+Each decoder instance stores its state independently. `reset` resets the state, and `start` registers the output streams needed for this run. The output ID returned by `register` is not the annotation category number.
+
+## 7. Implement decode
+
+```python
+    def decode(self):
+        while True:
+            self.wait({0: 'r'})
+            ss = self.samplenum
+            self.wait({0: 'f'})
+            es = self.samplenum
+            if es > ss:
+                self.put(ss, es, self.out_ann,
+                         [0, [str(es - ss) + ' samples']])
+```
+
+`self.wait` waits for the input condition and returns the channel levels at the match; `self.samplenum` holds the absolute sample number. The four arguments of `self.put` are the start point, the end point, the output ID, and the data. For OUTPUT_ANN the data consists of the annotation category number and a list of texts.
+
+Putting the sections above together gives the complete module. Download [pulse_demo_python.zip](/pulse_demo_python.zip) to check the two files directly.
+
+## 8. Import into PXView and use it
+
+1. Extract the module ZIP, keeping the `pulse_demo` folder with its two Python files.
+2. Open the user decoder menu in PXView's protocol decoder panel and choose Import User Decoder.
+3. Select the `pulse_demo` folder; the software copies it into the user decoder directory and rescans.
+4. Find "Pulse demo" under the User category or via the search box, and add the decoder.
+5. Bind Data to the logic channel carrying the captured signal.
+6. Capture or open a waveform containing pulses and inspect the Width annotations.
+
+After editing the code you can use the rescan feature; if the already loaded module still runs the old code, restart PXView. The user directory can be opened from the menu, so you do not have to guess system paths.
+
+## 9. Common API: conditional waits
+
+```python
+self.wait({0: 'r'})              # Rising edge
+self.wait({0: 'f'})              # Falling edge
+self.wait({0: 'e'})              # Either edge
+self.wait({0: 'h'})              # High level
+self.wait({0: 'l'})              # Low level
+self.wait({0: 'n'})              # No edge
+self.wait({'skip': 100})         # Wait for a number of samples
+self.wait({0: 'h', 1: 'f'})     # AND
+self.wait([{0: 'r'}, {1: 'f'}])  # OR
+```
+
+Conditions in one dictionary must all hold; groups in a list match by OR. The current PXView uses the `self.matched` bit mask to report the matched group, for example:
+
+```python
+pins = self.wait([{0: 'r'}, {1: 'f'}])
+if self.matched & (1 << 0):
+    # Group 0 matched
+    pass
+if self.matched & (1 << 1):
+    # Group 1 matched
+    pass
+```
+
+The same sample point can satisfy several conditions. `wait` returns channel levels, not sample numbers. Do not use `time.sleep()` in place of a sample wait, and do not catch and swallow the engine's termination exception.
+
+## 10. Adding the sample rate and user configuration
+
+The following are optional extensions to the introductory example; you can study them without changing the download package. The sample rate arrives through the `metadata` callback:
+
+```python
+    def metadata(self, key, value):
+        if key == srd.SRD_CONF_SAMPLERATE:
+            self.samplerate = value
+```
+
+Initialize `self.samplerate = None` in `reset`. When emitting a time, confirm the sample rate is valid, then compute `(es - ss) / self.samplerate`, which gives seconds.
+
+If you want the user to choose high or low pulses, add a class attribute:
+
+```python
+    options = (
+        {'id': 'polarity', 'desc': 'Pulse polarity',
+         'default': 'high', 'values': ('high', 'low')},
+    )
+```
+
+Read `self.options['polarity']` in `start` to decide the start and end edges:
+
+```python
+        self.begin_edge, self.end_edge = (
+            ('r', 'f') if self.options['polarity'] == 'high'
+            else ('f', 'r')
+        )
+```
+
+Then replace the two fixed edges in `decode` with `self.begin_edge` and `self.end_edge`. Options also support integer, floating-point, and string defaults; `values` is used for enumerated options.
+
+## 11. Optional channels and multi-channel protocols
+
+For example, clock and data are required channels and chip select is optional:
+
+```python
+    channels = (
+        {'id': 'clk', 'name': 'CLK', 'desc': 'Clock'},
+        {'id': 'data', 'name': 'DATA', 'desc': 'Data'},
+    )
+    optional_channels = (
+        {'id': 'cs', 'name': 'CS', 'desc': 'Chip select'},
+    )
+```
+
+Use `self.has_channel(2)` in `start` or `decode` to check whether CS is mapped. After waiting for a clock rising edge, get the channel values with `clk, data, cs = self.wait({0: 'r'})` and assemble the data according to the bit order. Do not treat a placeholder value of an unmapped channel as a valid logic level.
+
+## 12. Output types and protocol stacking
+
+| Output type | Purpose of the data |
+| --- | --- |
+| OUTPUT_ANN | Waveform annotations |
+| OUTPUT_PYTHON | Python objects passed to an upper decoder |
+| OUTPUT_BINARY | Binary file or byte stream |
+| OUTPUT_META | Numeric statistics or metadata |
+
+Annotations can provide text variants from long to short for display at different zoom levels:
+
+```python
+self.put(ss, es, self.out_ann, [0, ['Data: 0x2A', '0x2A', '2A']])
+```
+
+Protocol output differs from display annotations. If the lower layer declares `outputs = ['demo_bus']` and registers `self.out_proto = self.register(srd.OUTPUT_PYTHON)` in `start`, it can emit:
+
+```python
+self.put(ss, es, self.out_proto, ['DATA', 0x2A])
+```
+
+The upper layer declares `inputs = ['demo_bus']` and receives the protocol object in `decode(self, ss, es, data)`, parsing the commands and fields by agreement. For concrete stacking patterns see [Protocol Stacking](/en/docs/decoders/stacking).
+
+## 13. Automated testing
+
+Use the [test data generator script](/pulse_demo_test.py) to prepare a test case with 256 samples. Run the command below to generate the Python version's `config.json`, `input.bin`, and `expected.json`:
+
+```bash
+python pulse_demo_test.py --python
+```
+
+Extract the ZIP into a separate directory and make sure that directory contains the `pulse_demo` folder directly. Point `PY_DECODERS_PATH` at that directory (not at the `pulse_demo` folder itself).
+
+From Bash in the project root, run:
+
+```bash
+PY_DECODERS_PATH=/path/to/python-modules \
+  ./build.dir/decoder_test.exe -d pulse_demo \
+  -t /path/to/case --python
+```
+
+Expected output:
+
+| Sample range | Text |
+| --- | --- |
+| 100–125 | 25 samples |
+| 160–200 | 40 samples |
+| 240–255 | No complete annotation |
+
+This example was verified with `decoder_test.exe`: 256 samples, 2 annotations, PASS. The Python and C versions use the same waveform and expected annotations; only the decoder ID in the configuration differs. Continue with [Testing and Verification](/en/docs/decoders/testing), [Developing from a Protocol Specification](/en/docs/decoders/from-spec), and the [Decoder Explorer](/en/docs/reference/decoder-schema).

@@ -1,0 +1,70 @@
+---
+title: Protocol Test Cases
+description: Verify the UART, SPI, and I²C teaching modules with synthesized signals.
+---
+
+## Prepare the test directory
+
+Download [UART](/uart_lesson.zip), [SPI](/spi_lesson.zip), [I²C](/i2c_lesson.zip), and the [test generator script](/protocol_lesson_test.py). Extract the three ZIPs into the same separate directory, keeping each module's own folder.
+
+```text
+lessons/
+  uart_lesson/
+  spi_lesson/
+  i2c_lesson/
+  protocol_lesson_test.py
+```
+
+Run `python protocol_lesson_test.py` to generate a `cases` directory. Each case contains `config.json`, `input.bin`, and `expected.json`, and the expected values are computed from the signal generation rules.
+
+## Using the real decoding engine
+
+From the PXView source repository root, make sure `decoder_test` has been built as described in [Testing and Verification](/en/docs/decoders/testing). The example below is for Windows Bash; replace the path with the directory you just created:
+
+```bash
+LESSONS=/path/to/lessons
+export PY_DECODERS_PATH="$LESSONS"
+./build.dir/decoder_test.exe -d uart_lesson \
+  -t "$LESSONS/cases/uart_lesson_ok" --python
+./build.dir/decoder_test.exe -d spi_lesson \
+  -t "$LESSONS/cases/spi_lesson_01_msb" --python
+./build.dir/decoder_test.exe -d i2c_lesson \
+  -t "$LESSONS/cases/i2c_lesson" --python
+```
+
+## Test matrix
+
+| Protocol | Scenarios | Result |
+| --- | --- | --- |
+| UART | Normal 8N1, invalid stop bit | 2 PASS |
+| SPI | Four modes × two bit orders | 8 PASS |
+| I²C | Address, ACK, data, NACK, STOP | 1 PASS |
+
+Each test compares the sample ranges, annotation classes, and text. Add further cases such as back-to-back frames, truncated frames, repeated START, early chip-select release, and non-integer bit widths to cover more boundary conditions.
+
+## From teaching module to product
+
+The three teaching modules focus on the smallest understandable protocol implementation. Use them to learn state machines and testing methods, then refer to the repository's complete UART, SPI, and I²C decoders for advanced development.
+
+## Testing the native C versions
+
+Download [UART C](/uart_lesson_c.c), [SPI C](/spi_lesson_c.c), and [I²C C](/i2c_lesson_c.c) and put the sources in the LESSONS directory. Generate the C configurations:
+
+```bash
+python "$LESSONS/protocol_lesson_test.py" --c
+```
+
+Compile them standalone in a Windows UCRT64 Bash at the source repository root; no changes to the main project's CMake are needed:
+
+```bash
+mkdir -p "$LESSONS/c_modules"
+for id in uart_lesson_c spi_lesson_c i2c_lesson_c; do
+  gcc -std=c11 -shared -DSRD_C_DECODER_DLL     -Ilibsigrokdecode -Icommon     "$LESSONS/$id.c" libsigrokdecode/c_decoder_api.c     -o "$LESSONS/c_modules/lib$id.dll" $(pkg-config --cflags --libs glib-2.0)
+done
+export C_DECODERS_PATH="$LESSONS/c_modules"
+./build.dir/decoder_test.exe -d uart_lesson_c -t "$LESSONS/cases_c/uart_lesson_ok"
+./build.dir/decoder_test.exe -d spi_lesson_c -t "$LESSONS/cases_c/spi_lesson_01_msb"
+./build.dir/decoder_test.exe -d i2c_lesson_c -t "$LESSONS/cases_c/i2c_lesson"
+```
+
+The C and Python versions each pass 11 tests; the sample ranges, annotation classes, and text all match the expected values.

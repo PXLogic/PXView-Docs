@@ -1,0 +1,65 @@
+---
+title: USB Device Driver Development
+description: From the firmware protocol to USB enumeration, connection, commands, and data reception.
+---
+
+## Define the firmware protocol first
+
+Before writing the driver, put together the device VID/PID, USB speed, interface numbers, control and data endpoints, command byte order, sample-rate settings, channel modes, start/stop commands, data frame format, and trigger information. The driver must match what the firmware actually agrees to; never copy endpoint numbers from another vendor's driver.
+
+## 1. Scan for the device
+
+`wch-ch32h417/api.c` is a reference implementation that enumerates with libusb directly. Use `sr_ctx->libusb_ctx` from the driver context to get the device list with `libusb_get_device_list`, then match VID/PID with `libusb_get_device_descriptor`.
+
+```c
+struct libusb_device **list = NULL;
+ssize_t count = libusb_get_device_list(drvc->sr_ctx->libusb_ctx, &list);
+if (count < 0)
+    return NULL;
+for (ssize_t i = 0; i < count; i++) {
+    struct libusb_device_descriptor desc;
+    if (libusb_get_device_descriptor(list[i], &desc) != 0)
+        continue;
+    /* Build a device instance from the actual VID/PID and model table. */
+}
+libusb_free_device_list(list, 1);
+```
+
+If you open a handle temporarily to read the serial number, close it again. If the private context keeps a `libusb_device` pointer, call `libusb_ref_device` first and pair it with `libusb_unref_device` at the end.
+
+Store the bus/address, serial number, model information, and `sdi->conn`. A USB address can change after replugging, so it cannot be used as a permanent serial number.
+
+## 2. Open the device
+
+When opening, check the firmware version, interface configuration, and actual link speed. See `fx2lafw/api.c` or `wch-ch32h417/ch32_usb.c`.
+
+```c
+/* usb_handle has already been obtained successfully by libusb_open. */
+int ret = libusb_claim_interface(usb_handle, interface_number);
+if (ret != LIBUSB_SUCCESS) {
+    libusb_close(usb_handle);
+    return SR_ERR;
+}
+```
+
+On close, stop the acquisition first, release the claimed interface, and then close the handle. Every failure branch during open must release the resources acquired so far.
+
+The customized Windows libusb enables RAW_IO by default; PXLogic's special short register protocol needs it disabled before claim. Read [Windows and Linux USB Implementation](/en/docs/hardware/connection) and choose the policy that matches your device protocol.
+
+## 3. Device commands and configuration
+
+Put command encoding and parsing in `protocol.c`; `config_set` in `api.c` stores or sends the validated configuration. Check the sample rates, channel counts, thresholds, and trigger combinations the firmware supports. Return the range actually selectable in the current mode from `config_list`.
+
+Small commands fit well on synchronous control or Bulk transfers. Always check the libusb return code and the actual transferred byte count; multi-byte fields should be encoded explicitly according to the protocol, not relying on C struct padding or host byte order.
+
+## 4. Receiving data
+
+High-speed acquisition uses a queue of asynchronous Bulk IN transfers. A USB transfer is only a segment of a byte stream and does not necessarily correspond to complete logic samples or device frames. Keep the trailing fragment of data that spans packets and join it with the next packet; send `SR_DF_LOGIC` only after reconstructing sample data in the real format.
+
+If the firmware provides packet sequence numbers, sample counts, or checksum fields, use them to detect dropped packets, truncation, and misalignment. Never silently fill missing data with normal logic levels.
+
+## 5. Operating system integration
+
+On Windows you need the system driver that matches the device (WinUSB, for example); on Linux add a precise VID/PID entry to `libsigrok/contrib/60-libsigrok.rules` and use the accompanying udev permission policy. Do not patch only the Windows path and leave Linux/macOS builds and device access unhandled.
+
+Next: [Asynchronous Transfers and Triggering](/en/docs/hardware/async).

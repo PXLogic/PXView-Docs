@@ -1,0 +1,42 @@
+---
+title: Your First Manual Capture
+description: From selecting a device to inspecting waveforms and decoded results
+---
+
+This tutorial requires neither AI nor programming. Beginners can start with the Demo device. Before connecting real hardware, read [Device Connection and Safety](/en/docs/manual/connection).
+
+## 1. Select a device
+
+Launch PXView and select an available device from the device list.
+
+![Select a device](/manual/ug25/p16-03.png)
+
+## 2. Configure acquisition parameters
+
+Select the sample rate and capture duration. For your first capture, choose a relatively low supported sample rate and a short capture duration.
+
+![Set acquisition parameters](/manual/ug25/p16-06.png)
+
+## 3. Configure channels
+
+Open the options panel on the right and enable the channels you want to observe. For real hardware, also set appropriate thresholds and trigger conditions based on the input signals.
+
+![Configure channels](/manual/ug25/p17-00.png)
+
+## 4. Start acquisition
+
+Click Start, wait for acquisition to finish, and inspect the waveform.
+
+![Start acquisition](/manual/ug25/p17-03.png)
+
+## 5. Add a protocol decoder
+
+If you have captured a UART signal, open the decoding panel and add the UART decoder. Select the channel matching your wiring, set the baud rate to match the transmitter (for example, 115200), and select ASCII as the display format.
+
+![Add a UART decoder](/manual/ug25/p18-01.png)
+
+![Configure UART decoding](/manual/ug25/p19-00.png)
+
+![Inspect decoded results](/manual/ug25/p19-02.png)
+
+The example decodes to `PX LOGIC`. Your actual results depend on the input signal.

@@ -1,0 +1,28 @@
+---
+title: Troubleshooting
+description: Diagnose a driver along the discovery, connection, configuration, data, and shutdown paths.
+---
+
+## The new driver does not show up in the device list
+
+Check whether the driver directory is collected by CMake, whether `SR_REGISTER_DEV_DRIVER` is present, whether the dependencies are enabled, and whether you are running a rebuilt PXView. A USB driver also needs matching real hardware.
+
+## lsusb sees it, but it cannot be opened
+
+Check the udev rules and the permissions of the current session; see [Device Compatibility and USB Communication](/en/docs/hardware/connection). On Windows, check the device driver and the RAW_IO policy.
+
+## The sample-rate list is wrong
+
+Check whether `config_list` is updated for the current hardware mode, whether the GVariant types match, and whether `config_set` validates against the same list.
+
+## Sample data is misaligned
+
+Verify the bit order and sample layout offline with known bytes first, then check USB packet boundaries, channel mapping, and sample counting. Do not compensate for bad driver data by changing how the UI draws the waveform.
+
+## Stopping the capture hangs or crashes
+
+Check whether the transfer, buffer, or device context is freed before the cancellation callback, whether anything still resubmits, and whether END is emitted exactly once within the same acquisition lifecycle.
+
+## Next steps
+
+Keep a minimal reproduction and the logs, and isolate the problem layer by layer as described in [Testing and Verification](/en/docs/hardware/testing).

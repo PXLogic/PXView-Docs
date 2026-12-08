@@ -1,0 +1,46 @@
+---
+title: Building and Testing
+description: Compile a new driver into PXView and verify discovery, configuration, and acquisition.
+---
+
+## 1. Confirm the source location
+
+Place the driver under `libsigrok/src/hardware/<driver-name>/`. The current PXView `libsigrok/CMakeLists.txt` collects C sources under `src` with `GLOB_RECURSE CONFIGURE_DEPENDS` and registers drivers through `SR_REGISTER_DEV_DRIVER`. You normally do not need to maintain the old-style driver registry by hand.
+
+PXView builds libsigrok as a static library and keeps driver objects alive through the driver registration section and whole-archive linking. If the driver needs a new external dependency, also declare that dependency and its platform conditions in CMake.
+
+## 2. Build
+
+From the PXView repository root, use the project's prescribed Bash build entry point:
+
+```bash
+bash build_locked.sh
+```
+
+After adding sources, if the existing build directory has not picked them up, regenerate with the CMake configuration for your platform as described in the repository's AGENTS.md, then use the same build entry point again. Do not run bare Ninja in parallel directly.
+
+## 3. Verify the device
+
+Restart PXView from the build's install output and look for the driver's model in the device list. Verify the basic data path with the demo or the tutorial virtual device, then connect real hardware to test USB communication.
+
+| Test | Expected |
+| --- | --- |
+| Enumerate, open, close | Correct model, channels, and connection state |
+| Sample rate and sample limit | Selectable values match actual sampling |
+| Known digital signal | Correct waveform period, bit order, and sample count |
+| Mid-capture stop, continuous capture | Completes normally with no leftover callbacks |
+| USB unplug and reconnect | No crash; the connection can be recovered |
+| Different channel combinations | Consistent data mapping |
+| Windows / Linux | Driver and permission setup work on each platform |
+
+## 4. Automated testing
+
+Use the [MCP integration](/en/docs/mcp) to query devices and channels, configure a capture, and read the results. Confirm the identity of the connected device before starting the capture; for a finite capture, wait for it to finish, then read the state and export CSV. The sample count, period, and edge positions of a known waveform make good regression assertions.
+
+Without hardware, virtual devices and offline data-parsing tests can cover configuration, bit order, and lifecycle. Real hardware is still required to verify firmware communication, sustained bandwidth, triggering, and unplug/replug behavior.
+
+## 5. Diagnosing problems
+
+Driver missing: check whether the sources are picked up by CMake, whether the registration macro exists, and whether the dependency is enabled. Device appears but cannot be opened: check the USB driver, udev, firmware, and whether the device is in use. Misaligned waveform: check `unitsize`, `format`, channel bit order, and packet boundaries. Stop hangs: check cancellation callbacks, the event loop, and the in-flight transfer count.
+
+See also [Device Compatibility and USB Communication](/en/docs/hardware/connection).

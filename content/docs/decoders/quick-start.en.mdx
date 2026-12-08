@@ -1,0 +1,31 @@
+---
+title: Quick Start
+description: Run a complete decoder example without connecting any hardware.
+---
+
+## Pick a development language first
+
+For your first decoder, start with Python: the installed PXView can load Python modules without any compiler setup. Choose C if you already have a C development environment or need native execution.
+
+| | Python | C |
+| --- | --- | --- |
+| Delivered file | Module directory | DLL / SO |
+| First development | Edit and import directly | Compile and load |
+| Interface | API 3 | API 4 |
+
+## Your first run
+
+1. Download the [Python example module](/pulse_demo_python.zip) and extract the `pulse_demo` folder.
+2. In PXView's protocol decoder panel, choose Import User Decoder from the user decoder menu and select that folder.
+3. Search for "Pulse demo", add the decoder, and map Data to the actual input.
+4. Open or capture a signal containing a high-level pulse and observe the Width annotations.
+
+Without hardware, use the [interactive tutorial](/en/docs/decoders/tutorial) to understand each step first; with a source development environment, you can use the [automated testing](/en/docs/decoders/python-decoder) approach to generate test waveforms and run the real engine.
+
+## Try changing the output
+
+Open `pd.py`, find `self.put` in `decode`, change `samples` to `cycles` in the output text, save, and reload the decoder. Run it again and the displayed text follows your code change.
+
+That is the shortest development feedback loop: edit → load → decode → observe the result.
+
+Next, read [Samples and Time](/en/docs/decoders/samples), or follow [Your First Python Decoder](/en/docs/decoders/python-decoder) and write one from an empty file. C developers can go straight to [Your First C Decoder](/en/docs/decoders/c-decoder).

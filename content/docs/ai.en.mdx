@@ -1,0 +1,202 @@
+---
+title: AI Analysis
+description: Configure an AI model in the PXView web client and use natural language to query devices, capture signals, and analyze protocols.
+---
+
+PXView provides AI-assisted analysis through MCP. With the built-in web client, you can query devices, configure acquisition, and read waveforms and protocol decoding results in natural language without writing API calls yourself.
+
+AI is optional. You can still use the PXView graphical interface for acquisition and analysis without configuring a model service.
+
+## Open the web client
+
+1. Launch PXView and open the **MCP** panel in the toolbar on the right.
+2. Make sure the MCP service is running, then click **Open MCP Web Chat Interface**.
+3. The browser opens the web client. The default URL is `http://127.0.0.1:10110/`. If the port has changed, use the address shown in the panel.
+
+The installation package must include the web client assets. If the page does not open, check the MCP service and installation package first.
+
+## The interface
+
+![PXView WebUI, with conversation history on the left, chat in the center, and device status on the right](/screenshots/ai/webui-overview.png)
+
+The screenshot shows a connected 32-channel PX-Logic U3 device. The green Online indicator means MCP is connected, LOGIC indicates logic analysis mode, and IDLE indicates that no capture is running. Information varies by device.
+
+The web client has four main areas:
+
+| Area | Function |
+| --- | --- |
+| Top toolbar | Switch languages, open settings, and create a conversation |
+| Conversation history on the left | View, switch, create, and delete conversations |
+| Chat in the center | Enter questions and view AI responses, tool call status, and analysis results |
+| Device status on the right | Inspect connection status, device model, interface, operating mode, and acquisition status |
+
+On narrow screens, use the HW button to open the hardware control panel.
+
+## Configure an AI model
+
+Click the gear icon in the top toolbar to open **Settings**.
+
+| Setting | What to enter |
+| --- | --- |
+| MCP server URL | Default: `http://127.0.0.1:10110`, connecting to local PXView |
+| LLM API URL | The provider's OpenAI-compatible API address, such as `https://api.openai.com/v1` |
+| LLM API Key | The API key issued by the model provider |
+| LLM model | A model ID that your account can access and that supports tool calling |
+| System prompt | Keep the default when getting started |
+
+### Step 1: Obtain a model API key
+
+Choose a model provider offering an OpenAI-compatible Chat Completions API. Sign in or register on its developer platform, activate API access and configure billing or credits as required, then create and securely store a key on the API Keys page.
+
+For OpenAI, create a key in [API key management](https://platform.openai.com/api-keys). API billing is separate from a ChatGPT web subscription.
+
+### Step 2: Enter the MCP server URL
+
+If the WebUI and PXView run on the same computer, normally keep the default:
+
+```text
+http://127.0.0.1:10110
+```
+
+This is the local service address for controlling PXView, not the model server address. It does not require a model API key.
+
+### Step 3: Enter the LLM API URL
+
+Copy the API base URL provided in the model provider's documentation into **LLM API URL**. For example, OpenAI uses:
+
+```text
+https://api.openai.com/v1
+```
+
+The WebUI automatically appends /chat/completions to this address. Do not enter the complete /chat/completions endpoint or a regular chat website URL. Third-party services may use different paths; consult their API documentation.
+
+### Step 4: Enter the LLM API key
+
+Paste the complete key obtained in Step 1 into **LLM API Key**. Enter only the key itself, without quotation marks, a Bearer prefix, or extra whitespace. The WebUI constructs the Authorization header automatically. The input field masks the key.
+
+Do not paste the key into the chat input or share your actual key with others.
+
+### Step 5: Enter the LLM model
+
+Enter the exact model ID supplied by the provider into **LLM model**, not the provider's name or model website URL. Select a model supporting function calling (tool calling) and streaming responses.
+
+Example OpenAI configuration (model availability depends on account permissions):
+
+| Field | Example |
+| --- | --- |
+| MCP server URL | `http://127.0.0.1:10110` |
+| LLM API URL | `https://api.openai.com/v1` |
+| LLM API Key | Paste your own generated key |
+| LLM model | `gpt-4o` |
+| System prompt | Keep the default |
+
+For other compatible providers, replace the LLM API URL, API key, and model ID together. Do not mix configurations from different providers.
+
+Example configuration for the official DeepSeek API:
+
+| Field | Example |
+| --- | --- |
+| MCP server URL | `http://127.0.0.1:10110` |
+| LLM API URL | `https://api.deepseek.com` |
+| LLM API key | A key created in the [DeepSeek platform](https://platform.deepseek.com/) |
+| LLM model | `deepseek-flash` |
+| System prompt | Keep the default |
+
+See the [DeepSeek API documentation](https://api-docs.deepseek.com/) for model IDs and tool calling. For DeepSeek Harness (DSH), use the configuration in [MCP Integration](/en/docs/mcp) instead of entering a model API key in the PXView WebUI.
+
+### Step 6: Save and test
+
+Click **Save** at the bottom of the settings panel to return to the main interface. If the device status on the right is offline, click Connect Device first. Enter "Query the current device without starting acquisition" in the chat input and send it.
+
+An AI response accompanied by a successful device-query tool call indicates that both the model service and MCP are basically working. They are independent connections: an online device does not mean the model API is correctly configured.
+
+If an API error occurs, use the following table to investigate:
+
+| Error | What to check |
+| --- | --- |
+| 401 | Invalid, expired, or incorrectly entered key |
+| 403 | Missing account or project permissions |
+| 404 | Incorrect API URL or model ID |
+| 429 | Rate limits, insufficient credits, or billing limits |
+| Failed to fetch | Network, HTTPS, cross-origin resource sharing (CORS), or server URL |
+| Chat works but device control does not | Model tool-calling compatibility and MCP connection status |
+
+Consult the model provider's response for the specific cause. The browser requests the model service directly, so the provider must allow cross-origin API requests from the web client's origin.
+
+API keys and conversation history are saved in the current browser's local storage. Do not save keys on public computers or include them in documentation, screenshots, or repositories. With third-party models, conversation content and relevant tool results may be sent to the provider; make sure the data meets your confidentiality requirements.
+
+## Connect a device
+
+Check the connection in the **Device Status** area on the right. If offline, click **Connect Device**. If connection fails, check the server address and click **Reconnect**.
+
+A successful connection turns the indicator green and shows Online. The device information area displays the currently accessible device model, interface, and mode. An online MCP connection does not necessarily mean physical hardware is connected. Check the device status in the PXView main window as well.
+
+## Your first AI conversation
+
+Enter the following in the center chat input and click **Send**:
+
+> List the available devices in PXView and their device IDs. Do not start acquisition or change settings yet.
+
+The AI can call device-query tools to retrieve actual information. Check the success or failure status in the tool call card and compare the returned data with PXView.
+
+Tool call cards show execution information; an AI's text response alone does not establish that hardware operations succeeded.
+
+## Example: Capture and analyze a PWM signal
+
+Start with the Demo device, which requires no physical signal source.
+
+### 1. Inspect the device and parameters
+
+> Query available demonstration devices, supported operating modes, channels, and sample rates. Recommend a set of PWM demonstration capture parameters without starting acquisition yet.
+
+### 2. Start acquisition
+
+After confirming the recommended parameters, send:
+
+> Using the confirmed Demo device and parameters, add a PWM decoder in a supported logic analysis mode and perform a short single Buffer capture. Read the decoded results when acquisition finishes.
+
+Observe the acquisition status on the right and the tool call results in the conversation. If a tool fails, investigate the actual error rather than repeatedly starting acquisition without checking.
+
+### 3. Analyze the results
+
+> Summarize the PWM frequency, period, and duty cycle based on this capture and the decoding results. If the data is insufficient, identify the missing information rather than guessing.
+
+Compare the AI's analysis with the waveforms and measurements in the PXView main window.
+
+## More examples
+
+| Task | Example prompt |
+| --- | --- |
+| Query channels | List the available channels on the current device and whether they are enabled, without changing settings. |
+| I2C decoding | Query the parameters required by the I2C decoder. Wait for me to confirm SDA and SCL channels before adding it. |
+| SPI decoding | Inspect the current SPI decoder configuration, read existing decoded results, and summarize anomalies. |
+| Waveform measurement | Read the current capture and analyze edges and periods on the specified channel. |
+| Export data | Query supported export formats, then export decoded results to CSV after I confirm the output path. |
+
+Available functionality depends on the device, operating mode, current session, and MCP tool version.
+
+## Manage conversations and stop operations
+
+Use conversation history to switch or delete conversations, or create a new conversation for an independent analysis task. Responses can be copied or regenerated, and tool calls show their execution status.
+
+While the AI is processing, click **Stop** in the input area. Stopping AI generation does not stop hardware acquisition. If capture is still running, stop it in the PXView main window or explicitly invoke the stop-capture tool. Stream acquisition also needs to be stopped explicitly.
+
+## Troubleshooting
+
+| Problem | Solution |
+| --- | --- |
+| Web page will not open | Make sure PXView is running, the MCP address is correct, and the installation includes the web client. |
+| Device offline | Check the MCP address and try reconnecting. |
+| Online but AI does not respond | Check the LLM API URL, API key, model ID, network, and model account permissions. |
+| AI does not call tools | Make sure the model supports tool calling and check the MCP connection. |
+| Empty decoding results | Verify acquisition has finished and channel mapping and decoder parameters are correct. |
+| Capture continues after AI stops | Stop acquisition in the PXView main window and verify its status. |
+
+## Safety considerations
+
+- Before connecting physical hardware, verify common ground, wiring, input voltage limits, thresholds, and acquisition parameters.
+- Do not let the AI automatically change device settings or start acquisition before confirming the parameters.
+- Review AI-generated analysis against actual measurements.
+- Do not expose an MCP service capable of hardware control directly to the public internet.
+
+See [MCP Integration](/en/docs/mcp) for more interface details.
