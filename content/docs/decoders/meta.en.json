@@ -3,6 +3,7 @@
   "pages": [
     "---Getting Started---",
     "index",
+    "upstream-compatibility",
     "quick-start",
     "tutorial",
     "---Fundamentals---",

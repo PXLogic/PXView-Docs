@@ -24,6 +24,8 @@ PXView 早期继承 DSView 的采集架构，随后迁移至 libsigrok 0.6.0 技
 
 库包版本 0.6.0 与驱动回调中的 api_version = 1 是不同概念。不要把 libsigrok 的驱动 API 与 libsigrokdecode 的 Python API 3、C API 4 混淆。
 
+Fork 同时保留标准 SPLIT 和扩展 CROSS 数据布局，并非二选一。驱动输出、移植及 ABI 差异详见[上游兼容性与 Fork 扩展](/docs/hardware/upstream-compatibility)。
+
 ## 从设备到波形
 
 <Mermaid chart={"flowchart TD\n A[逻辑输入与采样时钟] --> B[MCU 或 FPGA]\n B --> C[设备固件和 USB 端点]\n C --> D[libusb]\n D --> E[libsigrok 驱动]\n E --> F[Session 数据包]\n F --> G[PXView Core]\n G --> H[波形与测量]\n G --> I[libsigrokdecode]"} />

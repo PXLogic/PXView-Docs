@@ -11,6 +11,8 @@ import { Mermaid } from '@/components/mermaid';
 
 Use `std_session_send_df_header` to tell the session that data has begun; send `SR_DF_LOGIC` through `sr_session_send`; send `SR_DF_TRIGGER` when a trigger occurs; send `SR_DF_END` when the acquisition finishes. Every successfully started acquisition should have a matching end, and the stop path must avoid ending twice.
 
+The current fork supports SPLIT and CROSS concurrently; both feed the same per-channel snapshot model. PXL replay also uses complete CROSS groups and a SPLIT tail. See the [current driver outputs and compatibility matrix](/en/docs/hardware/upstream-compatibility).
+
 ## LA_SPLIT_DATA: the standard sample layout
 
 For 8 logic signals, each sample occupies one byte, with bit 0 mapped to D0 and bit 7 to D7. For a fixed 16-channel layout, each sample occupies two bytes.
@@ -35,7 +37,7 @@ struct sr_datafeed_packet packet = {
 sr_session_send(sdi, &packet);
 ```
 
-`length` is the total byte count; the sample count is `length / unitsize`. The send buffer must stay valid for the duration of the call. Do not treat a USB packet length as a sample count.
+`length` is the total byte count; the sample count is `length / unitsize`. The send buffer must stay valid for the duration of the call. Do not treat a USB packet length as a sample count. Preserve the actual transmitted stride: for a fixed 16-bit device it remains 2 even when only two channels are enabled.
 
 ## LA_CROSS_DATA: the PXView extension
 

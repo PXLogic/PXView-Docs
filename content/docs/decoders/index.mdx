@@ -17,7 +17,7 @@ sigrok 是一套跨平台的开源信号分析软件项目，目标是让逻辑�
 
 本地 libsigrokdecode/README 明确记载：原始 libsigrokdecode 是 C 编写的共享库，而 PD 本身使用 Python。这并不意味着原始 sigrok 已经支持 PXView 的原生 C DLL 解码器。
 
-**PXView 的 libsigrokdecode 完整保留并兼容上游 libsigrokdecode 的 Python 解码器 API 3，并在此基础上另外扩展了原生 C 解码器 API 4。** C 解码器是增量扩展，而非替代 Python 解码器。符合上游 API 3 规范的 Python 解码器通常无需移植为 C 或修改其接口即可在 PXView 使用；第三方模块依赖、具体版本差异及个别实现仍需实际验证。
+**PXView 保留 Python 解码器 API 3 的主要接口，并新增原生 C 解码器 API 4。** 常规 Python PD 可以优先复用，但 API 版本相同不等于所有行为一致。例如 Python OUTPUT_LOGIC 的输出处理存在差异，宿主 C API 与 ABI 也不完全兼容。详见[上游兼容性与 Fork 扩展](/docs/decoders/upstream-compatibility)。
 
 ## 历史沿革
 

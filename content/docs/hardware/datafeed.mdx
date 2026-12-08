@@ -11,6 +11,8 @@ import { Mermaid } from '@/components/mermaid';
 
 使用 std_session_send_df_header 通知会话开始；通过 sr_session_send 发送 SR_DF_LOGIC；触发发生时可发送 SR_DF_TRIGGER；采集结束发送 SR_DF_END。每次成功开始的采集应有对应的结束，停止路径避免重复结束。
 
+SPLIT 和 CROSS 在当前 Fork 中同时支持，最终进入同一个逐通道快照模型。PXL 回放也会使用 CROSS 整组与 SPLIT 尾包。详见[当前驱动输出与兼容性矩阵](/docs/hardware/upstream-compatibility)。
+
 ## LA_SPLIT_DATA：标准采样布局
 
 对于 8 路逻辑信号，每个样本占一个字节，bit 0 对应 D0，bit 7 对应 D7。对于固定 16 路布局，每个样本占两个字节。
@@ -35,7 +37,7 @@ struct sr_datafeed_packet packet = {
 sr_session_send(sdi, &packet);
 ```
 
-length 是总字节数；样本数为 length / unitsize。发送缓冲区应在调用期间有效。不要将 USB 包长度直接当作样本数。
+length 是总字节数；样本数为 length / unitsize。发送缓冲区应在调用期间有效。不要将 USB 包长度直接当作样本数。unitsize 必须是实际传输步长，例如固定 16 位设备仅启用两路时仍为 2。
 
 ## LA_CROSS_DATA：PXView 扩展
 

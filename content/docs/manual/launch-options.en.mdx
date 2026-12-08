@@ -3,7 +3,7 @@ title: Installer and Launch Options
 description: Learn what PXView, Agent, CLI, Daemon, and local automation documentation do, and choose a suitable workflow.
 ---
 
-import { Mermaid } from '@/components/mermaid';
+import { LaunchArchitecture } from '@/components/architecture-diagrams';
 
 After installing PXView, you will find several shortcuts in the **PXView** folder of the Windows Start menu. These are not seven different signal analysis applications; they are different entry points into the same platform.
 
@@ -90,7 +90,7 @@ The Daemon is not the CLI: the former hosts a service, while the latter connects
 
 ## How do the entry points work together?
 
-<Mermaid chart={"flowchart TD\n GUI[PXView GUI] --> Core[PXView Core]\n Agent[PXView Agent] -->|starts| Headless[PXView headless child]\n Headless --> Core\n Daemon[PXView Daemon] --> Core\n CLI[CLI / Python / External AI] --> MCP[MCP service]\n MCP -->|connect to one instance| GUI\n MCP --> Headless\n MCP --> Daemon\n Core --> HW[Logic analyzer]"} />
+<LaunchArchitecture locale="en" />
 
 Core represents shared implementation code, not a separate central process that must be launched. The GUI, Agent-owned headless process, and Daemon each have their own running instance and session state. CLI, the Python SDK, Claude Code, Codex, and DeepSeek Harness connect to the selected instance over MCP.
 

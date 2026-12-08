@@ -44,6 +44,8 @@ self.put(ss, es, self.out_ann, [0, ['Long text', 'Short']])
 
 Protocol output uses OUTPUT_PYTHON; binary output uses OUTPUT_BINARY together with a declared `binary` category; statistical output uses OUTPUT_META with a `meta` tuple passed to `register`.
 
+Note: the current Python OUTPUT_LOGIC constant exists, but Decoder_put lacks its handler. Upstream PDs using this output need adaptation. See [compatibility details](/en/docs/decoders/upstream-compatibility).
+
 ## Common mistakes
 
 - Mistaking the `wait` return value for a sample number: read `self.samplenum` instead.

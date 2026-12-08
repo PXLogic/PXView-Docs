@@ -44,6 +44,8 @@ self.put(ss, es, self.out_ann, [0, ['Long text', 'Short']])
 
 协议输出使用 OUTPUT_PYTHON；二进制输出使用 OUTPUT_BINARY，并声明 binary 类别；统计输出使用 OUTPUT_META，并在 register 中指定 meta 元组。
 
+注意：当前 Python OUTPUT_LOGIC 常量仍可用，但 Decoder_put 未实现对应处理分支；需要该输出的上游 PD 必须单独适配。见[兼容性说明](/docs/decoders/upstream-compatibility)。
+
 ## 常见错误
 
 - 将 wait 返回值误当成采样号：应读取 self.samplenum。

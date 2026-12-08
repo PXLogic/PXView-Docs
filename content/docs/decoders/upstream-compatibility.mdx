@@ -1,0 +1,99 @@
+---
+title: libsigrokdecode 上游兼容性与 Fork 扩展
+description: 区分 Python PD API 3、原生 C PD API 4、宿主 C API 和二进制 ABI 的兼容范围。
+---
+
+## 对比基线
+
+PXView 使用 [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode) 的 pxview-fork 分支。本页比较上游镜像 `71f4514` 与 PXView 固定子模块 `f92c34f`（29 个独有提交，825 个变更文件）。库包版本、解码器 API 版本和宿主 ABI 是三个不同概念。
+
+## 兼容性矩阵
+
+| 项目 | 上游基线 | PXView Fork | 移植说明 |
+| --- | --- | --- | --- |
+| Python PD api_version = 3 | 支持 | 支持，加载器检查版本 | 常见 Python PD 源码可复用 |
+| wait、has_channel、register、put | 支持 | 保留 | 仍需验证输出和生命周期 |
+| OUTPUT_ANN、PYTHON、BINARY、META | 支持 | 保留对应处理路径 | 核对协议对象和结果 |
+| Python OUTPUT_LOGIC | 有处理路径 | 保留常量，但 put 无对应分支 | 不能假定行为兼容 |
+| Python → Python 堆叠 | 支持 | 支持 | 核对协议 ID、数据对象 |
+| 原生 C PD API 4 | 无 | 支持 DLL/SO | Fork 专属 |
+| C → C、Python → C 堆叠 | 无 | 支持 | 核对桥接协议定义 |
+| C → Python 堆叠 | 无 | 显式拒绝 | 不支持 |
+| 批量注释回调 | 无相同接口 | 支持 | 宿主程序需适配 |
+| 用户路径、热重载与同名冲突 | 无同等机制 | 扩展支持 | 以当前加载规则为准 |
+| 宿主 C API | 上游声明 | 部分签名及数据模型改变 | 不完全源码兼容 |
+| 二进制 ABI | 上游自身定义 | 公共结构及签名改变 | 不可直接替换 |
+
+## Python API 3：兼容范围与例外
+
+decoder.c 的加载器接受 api_version = 3。常见 PD 使用以下接口：
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    # 此处省略协议元数据与生命周期方法
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+同一个 API 版本号不等于每个输出类型、调用行为都完全相同。module_sigrokdecode.c 仍导出 OUTPUT_LOGIC，但当前 type_decoder.c 的 Decoder_put 只处理 ANN、PYTHON、BINARY、META；其他类型进入 invalid output type 分支。上游有使用 OUTPUT_LOGIC 的 pca9571 和 tca6408a，移植这类生成逻辑波形的 PD 必须单独适配和测试。原生 C 的逻辑输出接口是另一条路径，不代表 Python 的该分支已实现。
+
+上游 Python PD 可以优先直接复用，但需要核对依赖模块、通道和选项、输出类别、协议堆叠、异常处理及结束时的结果。Fork 中修改过的 PD 反向移植也要检查是否使用扩展。
+
+## 原生 C API 4
+
+Fork 通过 srd_c_decoder、srd_c_decoder_entry、srd_c_decoder_api_version 等定义加载原生模块。当前 API_VERSION 和 MIN_VERSION 均为 4；加载器按版本检查，不应把不同接口版本或平台的 DLL/SO 混用。
+
+| 接口 | 用途 |
+| --- | --- |
+| c_wait / c_pin | 等待条件与读取逻辑电平 |
+| c_put / c_put_v | 注释输出 |
+| c_proto / decode_upper | 协议输出与堆叠输入 |
+| c_put_logic / c_put_analog | 原生逻辑与模拟输出接口 |
+| srd_c_decoder_load | 宿主加载原生模块 |
+
+原生模块须使用匹配的头文件与构建配置编译。上游没有这个 C PD 框架，不能将 C 模块直接复制给原版 PulseView。更多见 [C API v4](/docs/decoders/c-api) 和 [协议堆叠](/docs/decoders/stacking)。
+
+## 宿主 C API 的明确差异
+
+上游声明：
+
+```c
+int srd_session_start(struct srd_session *sess);
+int srd_session_send(struct srd_session *sess,
+    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
+    const uint8_t *inbuf, uint64_t inbuflen, uint64_t unitsize);
+int srd_session_send_eof(struct srd_session *sess);
+```
+
+Fork 当前声明：
+
+```c
+int srd_session_start(struct srd_session *sess, char **error);
+int srd_session_send(struct srd_session *sess,
+    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
+    const uint8_t **inbuf, const uint8_t *inbuf_const,
+    uint64_t inbuflen, char **error);
+int srd_session_end(struct srd_session *sess, char **error);
+```
+
+Fork 更改了采样输入接口、结束接口和错误返回，并增加批量注释 API（srd_pd_output_callback_add_batch、srd_ann_batch_flush）以及搜索路径管理。宿主应按当前实现重新适配；不能仅因为符号名称相同就混用动态库。srd_decoder_inst 等公共结构也有变化。
+
+## 移植前的检查
+
+| 移植方向 | 建议 |
+| --- | --- |
+| 上游 Python PD → Fork | 先尝试加载，验证输出和堆叠，检查 OUTPUT_LOGIC |
+| Fork Python PD → 上游 | 检查新增接口、依赖及协议对象 |
+| Fork C PD → 上游 | 需要重写为上游支持的 Python PD 或移植引擎 |
+| 上游宿主应用 → Fork | 修改会话 API 和数据传递，重新编译 |
+| 原版库二进制 → PXView | 不支持直接替换 |
+
+对解码器使用已知协议波形验证起止采样号、位序、注释文本、二进制输出和堆叠结果，再测试分块输入、终止与重新开始。此表依据源码对比，不宣称所有 PD 已逐个执行兼容测试。
+
+## 源码依据
+
+- [Fork](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) 与 [上游基线](https://github.com/PXLogic/libsigrokdecode/tree/71f4514)：libsigrokdecode.h、decoder.c、module_sigrokdecode.c、type_decoder.c、instance.c、session.c、c_decoder_api.c。
+- [解码器概述](/docs/decoders)、[Python API](/docs/decoders/python-api)、[libsigrok 兼容性](/docs/hardware/upstream-compatibility)。

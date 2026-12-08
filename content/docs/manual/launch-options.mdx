@@ -3,7 +3,7 @@ title: 安装包与启动入口
 description: 认识 Windows Setup 安装的 PXView、Agent、CLI、Daemon 和本地自动化文档，选择适合自己的操作方式。
 ---
 
-import { Mermaid } from '@/components/mermaid';
+import { LaunchArchitecture } from '@/components/architecture-diagrams';
 
 安装 PXView 后，在 Windows 开始菜单的 **PXView** 文件夹中可以找到多个快捷方式。它们不是七个不同的信号分析软件，而是同一套信号分析平台的不同入口。
 
@@ -90,7 +90,7 @@ Daemon 不等于 CLI：前者提供服务，后者连接服务。它也不是 Wi
 
 ## 各入口如何协作？
 
-<Mermaid chart={"flowchart TD\n GUI[PXView 图形界面] --> Core[PXView Core]\n Agent[PXView Agent] -->|启动| Headless[PXView 无界面子进程]\n Headless --> Core\n Daemon[PXView Daemon] --> Core\n CLI[CLI / Python / 外部 AI] --> MCP[MCP 服务]\n MCP -->|连接其中一个运行实例| GUI\n MCP --> Headless\n MCP --> Daemon\n Core --> HW[逻辑分析仪]"} />
+<LaunchArchitecture locale="zh-CN" />
 
 Core 表示各运行方式共用的核心代码，而不是必须另外启动的中央进程。GUI、Agent 启动的后台进程和 Daemon 各自拥有运行实例及会话状态；CLI、Python SDK、Claude Code、Codex 和 DeepSeek Harness 则通过 MCP 连接相应实例。
 

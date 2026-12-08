@@ -1,0 +1,99 @@
+---
+title: libsigrokdecode Upstream Compatibility and Fork Extensions
+description: Distinguish compatibility of Python PD API 3, native C PD API 4, host C API, and binary ABI.
+---
+
+## Comparison baseline
+
+PXView uses the pxview-fork branch of [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode). This page compares upstream mirror `71f4514` with the pinned PXView submodule `f92c34f` (29 unique commits, 825 changed files). The library package version, decoder API version, and host ABI are different concepts.
+
+## Compatibility matrix
+
+| Feature | Upstream baseline | PXView fork | Porting notes |
+| --- | --- | --- | --- |
+| Python PD api_version = 3 | Supported | Supported, version checked by loader | Common Python PD source is reusable |
+| wait, has_channel, register, put | Supported | Retained | Verify output and lifecycle |
+| OUTPUT_ANN, PYTHON, BINARY, META | Supported | Corresponding paths retained | Check protocol objects and results |
+| Python OUTPUT_LOGIC | Has a handler | Constant retained, no matching put branch | Behavioral compatibility not guaranteed |
+| Python → Python stacking | Supported | Supported | Check protocol IDs and data objects |
+| Native C PD API 4 | Absent | DLL/SO supported | Fork-specific |
+| C → C, Python → C stacking | Absent | Supported | Check bridge protocol definitions |
+| C → Python stacking | Absent | Explicitly rejected | Unsupported |
+| Batched annotation callbacks | No equivalent API | Supported | Host adaptation required |
+| User paths, hot reload, name conflicts | No equivalent mechanism | Extended support | Follow current loader rules |
+| Host C API | Upstream declarations | Some signatures and data models changed | Not fully source-compatible |
+| Binary ABI | Upstream definitions | Public structures and signatures changed | Not a drop-in replacement |
+
+## Python API 3: scope and exceptions
+
+The loader in decoder.c accepts api_version = 3. Common PDs use these interfaces:
+
+```python
+import sigrokdecode as srd
+
+class Decoder(srd.Decoder):
+    api_version = 3
+    # Protocol metadata and lifecycle methods omitted here.
+    def start(self):
+        self.out_ann = self.register(srd.OUTPUT_ANN)
+```
+
+The same API version number does not imply identical behavior for every output type or call. module_sigrokdecode.c still exports OUTPUT_LOGIC, but Decoder_put in the current type_decoder.c handles only ANN, PYTHON, BINARY, and META; other types reach the invalid output type branch. Upstream pca9571 and tca6408a use OUTPUT_LOGIC. PDs generating logic waveforms therefore require separate adaptation and testing. Native C logic output is a separate path and does not establish support for this Python branch.
+
+Try reusing upstream Python PDs directly, but check dependencies, channels and options, output classes, protocol stacking, exceptions, and results at termination. When porting modified fork PDs back upstream, check for extensions.
+
+## Native C API 4
+
+The fork loads native modules using definitions including srd_c_decoder, srd_c_decoder_entry, and srd_c_decoder_api_version. Current API_VERSION and MIN_VERSION are both 4. The loader checks versions; do not mix DLL/SO modules from different API versions or platforms.
+
+| Interface | Purpose |
+| --- | --- |
+| c_wait / c_pin | Wait for conditions and read logic levels |
+| c_put / c_put_v | Emit annotations |
+| c_proto / decode_upper | Protocol output and stacked input |
+| c_put_logic / c_put_analog | Native logic and analog output APIs |
+| srd_c_decoder_load | Host-side native module loading |
+
+Build native modules using matching headers and build configuration. Upstream has no such C PD framework; native modules cannot simply be copied into upstream PulseView. See [C API v4](/en/docs/decoders/c-api) and [Protocol stacking](/en/docs/decoders/stacking).
+
+## Concrete host C API differences
+
+Upstream declarations:
+
+```c
+int srd_session_start(struct srd_session *sess);
+int srd_session_send(struct srd_session *sess,
+    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
+    const uint8_t *inbuf, uint64_t inbuflen, uint64_t unitsize);
+int srd_session_send_eof(struct srd_session *sess);
+```
+
+Current fork declarations:
+
+```c
+int srd_session_start(struct srd_session *sess, char **error);
+int srd_session_send(struct srd_session *sess,
+    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
+    const uint8_t **inbuf, const uint8_t *inbuf_const,
+    uint64_t inbuflen, char **error);
+int srd_session_end(struct srd_session *sess, char **error);
+```
+
+The fork changes sample input, termination, and error reporting interfaces, and adds batch annotation APIs (srd_pd_output_callback_add_batch, srd_ann_batch_flush) and search path management. Adapt host code to the current implementation. Identical symbol names do not permit mixing binaries; public structures such as srd_decoder_inst also change.
+
+## Porting checklist
+
+| Direction | Recommendation |
+| --- | --- |
+| Upstream Python PD → fork | Try loading, verify outputs and stacking, check OUTPUT_LOGIC |
+| Fork Python PD → upstream | Check new APIs, dependencies, and protocol objects |
+| Fork C PD → upstream | Rewrite as an upstream-supported Python PD or port the engine |
+| Upstream host application → fork | Adapt session APIs and data input, then rebuild |
+| Upstream library binary → PXView | Not a drop-in replacement |
+
+Use known protocol waveforms to verify annotation sample ranges, bit order, text, binary output, and stacked results, then test chunked input, termination, and restart. This matrix is based on source comparison, not exhaustive execution tests for every PD.
+
+## Source references
+
+- [Fork](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) and [upstream baseline](https://github.com/PXLogic/libsigrokdecode/tree/71f4514): libsigrokdecode.h, decoder.c, module_sigrokdecode.c, type_decoder.c, instance.c, session.c, c_decoder_api.c.
+- [Decoder overview](/en/docs/decoders), [Python API](/en/docs/decoders/python-api), [libsigrok compatibility](/en/docs/hardware/upstream-compatibility).

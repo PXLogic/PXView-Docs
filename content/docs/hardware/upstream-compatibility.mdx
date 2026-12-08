@@ -1,0 +1,90 @@
+---
+title: libsigrok 上游兼容性与 Fork 扩展
+description: 比较上游驱动、公共 API、ABI、SPLIT 与 CROSS 数据布局及 PXView 扩展。
+---
+
+import { CaptureArchitecture } from '@/components/architecture-diagrams';
+
+## 对比基线
+
+PXView 使用 [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok) 的 pxview-fork 分支。本页比较上游镜像 master 的 `0bc24877` 与 PXView 固定子模块 `e217b9b2`（90 个独有提交，42 个变更文件）。这是源码层面的兼容性分析，不是所有硬件的实测认证。
+
+## 兼容性矩阵
+
+| 项目 | 上游基线 | PXView Fork | 移植说明 |
+| --- | --- | --- | --- |
+| 设备枚举、扫描、配置、会话 | 标准 sr_* API | 保留并扩展 | 通用调用源码可复用，重新编译验证 |
+| 驱动回调 | sr_dev_driver | 保留并扩展内部结构 | 驱动源码移植，不是独立 DLL ABI |
+| PXLogic、WCH CH32H417、Sipeed SLogic | 此基线无 | 新增驱动 | 返回上游需适配 |
+| DSLogic、FX2、Demo | 有 | 部分实现修改 | 不保证行为完全一致 |
+| SPLIT 逐样本交织 | 有（原版无 format 字段） | 有，默认布局 | 上游数据语义保留 |
+| CROSS 通道块交织 | 无 | 有，显式选择 | 上游消费端需转换 |
+| 扩展配置键及 USB 热插拔 API | 无相同扩展 | 有 | 不可直接使用上游替代 |
+| VCD、binary、ISF、CSV、会话文件 | 有对应模块 | 部分实现修改 | 具体格式与选项逐项验证 |
+| PXL 通道块回放 | 无该扩展路径 | 有 | 不等同标准 SR 会话 |
+| 公共结构体及 ABI | 上游定义 | 结构、枚举扩展 | 不保证二进制替换 |
+| 构建 | Autotools | 增加 CMake | 使用 PXView 构建链 |
+
+## SPLIT 与 CROSS 同时存在
+
+二者都是 Fork 的 `SR_DF_LOGIC` 数据布局，不是两套不同的驱动 API。上游 `sr_datafeed_logic` 只有 length、unitsize、data；Fork 增加 format 和 block_bytes。CROSS 是增量扩展，不取代 SPLIT。
+
+| 字段 | SPLIT | CROSS |
+| --- | --- | --- |
+| format | LA_SPLIT_DATA = 0 | LA_CROSS_DATA = 1 |
+| length | 总字节数 | 总字节数 |
+| unitsize | 每个时刻实际传输的字节数 | 不参与解析 |
+| block_bytes | 忽略，归零 | 每通道每组字节数，默认 8，合法值 8..8192 且为 8 的倍数 |
+| 每通道样本数 | length / unitsize | length × 8 / 打包通道数（完整块） |
+| 读取位 | data[s × unitsize + ch / 8] 的 ch % 8 位 | data[(group × N + ordinal) × B + byte] 的 bit 位 |
+
+CROSS 中 N 是打包通道数，B 是 block_bytes；group = s / (8 × B)，byte = (s % (8 × B)) / 8，bit = s % 8。通道 ordinal 必须符合发送方顺序。SPLIT 的 ch 是实际数据位位置，不是随意重编号的启用通道序号。
+
+```text
+SPLIT (16-bit sample):
+[s0: low byte, high byte][s1: low byte, high byte]...
+
+CROSS (N=2, B=8):
+[D0: samples 0..63][D1: samples 0..63]
+[D0: samples 64..127][D1: samples 64..127]...
+```
+
+例如固定 16 位 SPLIT 只启用 D0、D9 时，unitsize 仍为 2，D9 位于第二字节 bit 1。不能根据启用通道数重新计算步长。CROSS 两通道、8B 每通道每组、总长度 32B 则表示每通道 128 个样本。
+
+## 当前驱动实际发送什么？
+
+| 生产端 | 布局 | 源码 |
+| --- | --- | --- |
+| PXLogic | CROSS，宽度随设备设置（8/16B 等） | hardware/pxlogic/pxlogic.c |
+| Demo | CROSS，8B；直接生成或先转换 | hardware/demo/protocol.c |
+| FX2 | SPLIT | hardware/fx2lafw/protocol.c |
+| DSLogic | SPLIT，通道块先重排为 uint16_t 样本 | hardware/dreamsourcelab-dslogic/protocol.c |
+| WCH CH32H417 | SPLIT，保留实际 unitsize | hardware/wch-ch32h417/protocol.c |
+| Sipeed SLogic | SPLIT，少于 8 路时先重塑打包数据 | hardware/sipeed-slogic-analyzer/api.c |
+| PXL 回放 | CROSS 整组 + SPLIT 尾部 | src/session_driver.c |
+
+DSLogic 的硬件传输布局不代表驱动输出布局；以上按当前发送到 sr_session_send 的实际数据包分类。
+
+## 从驱动到统一快照
+
+<CaptureArchitecture locale="zh-CN" />
+
+src/session.c 将非 CROSS 标记归一化为 SPLIT，并把非法 CROSS 块宽回退为 8。新代码必须零初始化 payload 并明确设置 format，不应依赖未初始化字段恰好不等于 CROSS。
+
+异步队列保留三种元数据；worker 对 CROSS 按 N × B 整块截断，对 SPLIT 使用生产端实际 unitsize。两条路径最终写入同一类逐通道存储。CROSS 避免在 USB 回调中逐 bit 解交织，并非整个路径没有复制。
+
+同一快照允许受约束的格式衔接。例如 PXL 回放整组使用 64 样本 CROSS，尾部不足 64 样本用 SPLIT 补齐。宽 CROSS 块（B > 8）遇到未完成的 u64 残留会被拒绝。不要假设任意格式切换、任意块切分都安全。稀疏通道回放还应检查序号与物理位映射是否一致。
+
+## API 和 ABI
+
+Fork 增加 sr_listen_hotplug、sr_close_hotplug、sr_dev_inst_usb_speed_get、sr_dev_inst_libusb_device_get、sr_dev_inst_usb_vidpid_get、sr_dev_inst_model_set、sr_dev_inst_free、sr_session_load_file_device、sr_input_release_sdi 等公共声明，并增加 SR_CONF_* 设备配置键和 SR_DF_DSO 等类型。
+
+某些新增字段可以利用特定平台的原有结构体对齐填充，但布局相同不代表语义兼容，更不能保证全部结构体和符号 ABI。不要用系统原版 libsigrok 动态库直接替换 PXView 的构建产物。
+
+移植上游驱动时，优先保留 SPLIT 语义、实际单位宽度和物理通道位；只有硬件真实输出通道分块数据时才选择 CROSS。使用项目自身头文件重新编译，验证触发、采样数、稀疏通道、停止/重启及文件回放。
+
+## 源码依据
+
+- [Fork](https://github.com/PXLogic/libsigrok/tree/e217b9b2) 与 [上游基线](https://github.com/PXLogic/libsigrok/tree/0bc24877)：include/libsigrok/libsigrok.h、proto.h、src/session.c、src/session_driver.c、src/hardware。
+- PXView/pv/data/snapshot/logicsnapshot.cpp、logicsnapshot_diskcache_writer.cpp。
+- [采集生命周期与数据格式](/docs/hardware/datafeed)、[驱动 API](/docs/hardware/api)、[libsigrokdecode 兼容性](/docs/decoders/upstream-compatibility)。

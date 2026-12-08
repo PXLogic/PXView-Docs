@@ -17,7 +17,7 @@ Within it, libsigrok handles hardware, acquisition, and data input/output; libsi
 
 The local libsigrokdecode/README states explicitly that the original libsigrokdecode is a shared library written in C while the PDs themselves are written in Python. That does not mean original sigrok already supported PXView's native C DLL decoders.
 
-**PXView's libsigrokdecode fully retains and remains compatible with upstream libsigrokdecode's Python decoder API 3, and additionally extends it with a native C decoder API 4.** C decoders are an incremental extension, not a replacement for Python decoders. A Python decoder that conforms to upstream API 3 usually works in PXView without porting it to C or changing its interface; third-party module dependencies, version differences, and individual implementations still need real verification.
+**PXView retains the main Python decoder API 3 interfaces and adds native C decoder API 4.** Common Python PDs can be reused, but matching API versions do not guarantee identical behavior. Python OUTPUT_LOGIC handling differs, as do parts of the host C API and ABI. See [upstream compatibility and fork extensions](/en/docs/decoders/upstream-compatibility).
 
 ## Historical background
 

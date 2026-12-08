@@ -24,6 +24,8 @@ PXView inherited DSView's acquisition architecture early on and later migrated t
 
 The library package version 0.6.0 and `api_version = 1` in the driver callbacks are different concepts. Do not confuse libsigrok's driver API with libsigrokdecode's Python API 3 and C API 4.
 
+The fork supports both standard SPLIT and extended CROSS layouts. See [upstream compatibility and fork extensions](/en/docs/hardware/upstream-compatibility) for driver output, porting, and ABI details.
+
 ## From device to waveform
 
 <Mermaid chart={"flowchart TD\n A[Logic inputs and sampling clock] --> B[MCU or FPGA]\n B --> C[Device firmware and USB endpoints]\n C --> D[libusb]\n D --> E[libsigrok driver]\n E --> F[Session packets]\n F --> G[PXView Core]\n G --> H[Waveform and measurements]\n G --> I[libsigrokdecode]"} />

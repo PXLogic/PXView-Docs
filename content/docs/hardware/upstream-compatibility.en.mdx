@@ -1,0 +1,90 @@
+---
+title: libsigrok Upstream Compatibility and Fork Extensions
+description: Compare upstream drivers, public APIs, ABI, SPLIT and CROSS layouts, and PXView extensions.
+---
+
+import { CaptureArchitecture } from '@/components/architecture-diagrams';
+
+## Comparison baseline
+
+PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). This page compares upstream mirror master `0bc24877` with the pinned PXView submodule `e217b9b2` (90 unique commits, 42 changed files). This is a source-level comparison, not certification of every hardware device.
+
+## Compatibility matrix
+
+| Feature | Upstream baseline | PXView fork | Porting notes |
+| --- | --- | --- | --- |
+| Enumeration, scan, configuration, session | Standard sr_* APIs | Retained and extended | Reuse common source, rebuild and test |
+| Driver callbacks | sr_dev_driver | Retained with internal extensions | Source porting, not a standalone DLL ABI |
+| PXLogic, WCH CH32H417, Sipeed SLogic | Absent in this baseline | Added drivers | Adaptation required for upstream |
+| DSLogic, FX2, Demo | Present | Some implementations modified | Behavior is not guaranteed identical |
+| SPLIT sample-interleaved data | Present (no format field) | Present, default layout | Upstream data semantics retained |
+| CROSS channel-block data | Absent | Present, explicit opt-in | Upstream consumers need conversion |
+| Extended configuration and USB hotplug APIs | No equivalent extensions | Present | Not directly replaceable with upstream |
+| VCD, binary, ISF, CSV, session files | Corresponding modules | Some implementations modified | Verify each format and option |
+| PXL channel-block replay | No equivalent path | Present | Not the standard SR session format |
+| Public structures and ABI | Upstream definitions | Extended structures and enums | No binary replacement guarantee |
+| Build | Autotools | Adds CMake | Use the PXView build chain |
+
+## SPLIT and CROSS coexist
+
+Both are `SR_DF_LOGIC` layouts in the fork, not different driver APIs. Upstream `sr_datafeed_logic` contains length, unitsize, and data; the fork adds format and block_bytes. CROSS is an extension, not a replacement for SPLIT.
+
+| Field | SPLIT | CROSS |
+| --- | --- | --- |
+| format | LA_SPLIT_DATA = 0 | LA_CROSS_DATA = 1 |
+| length | Total bytes | Total bytes |
+| unitsize | Actual bytes transmitted per sample instant | Not used for parsing |
+| block_bytes | Ignored, zeroed | Bytes per channel per group, default 8; multiples of 8 in 8..8192 |
+| Samples per channel | length / unitsize | length × 8 / packed channel count (complete blocks) |
+| Bit addressing | Bit ch % 8 of data[s × unitsize + ch / 8] | Bit bit of data[(group × N + ordinal) × B + byte] |
+
+For CROSS, N is the packed channel count and B is block_bytes; group = s / (8 × B), byte = (s % (8 × B)) / 8, and bit = s % 8, using integer division. The channel ordinal must match the producer's order. SPLIT's ch denotes the actual bit position, not an arbitrary renumbering of enabled channels.
+
+```text
+SPLIT (16-bit sample):
+[s0: low byte, high byte][s1: low byte, high byte]...
+
+CROSS (N=2, B=8):
+[D0: samples 0..63][D1: samples 0..63]
+[D0: samples 64..127][D1: samples 64..127]...
+```
+
+For fixed 16-bit SPLIT with only D0 and D9 enabled, unitsize is still 2; D9 is bit 1 of the second byte. Do not derive the stride from enabled channel count. CROSS with two channels, 8 bytes per channel per group, and total length 32 bytes represents 128 samples per channel.
+
+## What do the current drivers actually emit?
+
+| Producer | Layout | Source |
+| --- | --- | --- |
+| PXLogic | CROSS, device-selected width (8/16B, etc.) | hardware/pxlogic/pxlogic.c |
+| Demo | CROSS, 8B; direct generation or conversion | hardware/demo/protocol.c |
+| FX2 | SPLIT | hardware/fx2lafw/protocol.c |
+| DSLogic | SPLIT, channel blocks reordered into uint16_t samples | hardware/dreamsourcelab-dslogic/protocol.c |
+| WCH CH32H417 | SPLIT, actual unitsize preserved | hardware/wch-ch32h417/protocol.c |
+| Sipeed SLogic | SPLIT, reshape packed data below 8 channels | hardware/sipeed-slogic-analyzer/api.c |
+| PXL replay | CROSS complete groups + SPLIT tail | src/session_driver.c |
+
+The hardware wire layout does not determine the DSLogic driver's output layout. This table describes actual packets sent to sr_session_send.
+
+## From drivers to a common snapshot
+
+<CaptureArchitecture locale="en" />
+
+src/session.c normalizes non-CROSS markers to SPLIT and falls back to 8 for invalid CROSS widths. New code must zero-initialize payloads and explicitly set format; do not rely on uninitialized fields happening not to equal CROSS.
+
+The async queue preserves all three metadata fields. The worker truncates CROSS to complete N × B blocks and retains the producer's actual SPLIT unitsize. Both paths write the same kind of per-channel storage. CROSS avoids per-bit deinterleaving in the USB callback, not all copying along the path.
+
+Constrained format transitions are possible in one snapshot. For example, PXL replay uses 64-sample CROSS groups and SPLIT for the tail shorter than 64 samples. Wide CROSS blocks (B > 8) are rejected if an unfinished u64 residue remains. Do not assume arbitrary transitions or block fragmentation are safe. Sparse-channel replay also requires checking ordinal versus physical-bit mapping.
+
+## API and ABI
+
+The fork adds public declarations including sr_listen_hotplug, sr_close_hotplug, sr_dev_inst_usb_speed_get, sr_dev_inst_libusb_device_get, sr_dev_inst_usb_vidpid_get, sr_dev_inst_model_set, sr_dev_inst_free, sr_session_load_file_device, and sr_input_release_sdi, along with SR_CONF_* device configuration keys and types such as SR_DF_DSO.
+
+Some added fields can occupy existing alignment padding on particular platforms, but identical offsets do not establish semantic compatibility or guarantee all structure and symbol ABIs. Do not replace PXView's build artifacts with a system upstream libsigrok binary.
+
+When porting upstream drivers, retain SPLIT semantics, actual sample stride, and physical channel bits. Choose CROSS only for actual channel-block output. Rebuild against the project's headers and test trigger, sample counts, sparse channels, stop/restart, and file replay.
+
+## Source references
+
+- [Fork](https://github.com/PXLogic/libsigrok/tree/e217b9b2) and [upstream baseline](https://github.com/PXLogic/libsigrok/tree/0bc24877): include/libsigrok/libsigrok.h, proto.h, src/session.c, src/session_driver.c, src/hardware.
+- PXView/pv/data/snapshot/logicsnapshot.cpp, logicsnapshot_diskcache_writer.cpp.
+- [Acquisition lifecycle and data formats](/en/docs/hardware/datafeed), [driver API](/en/docs/hardware/api), [libsigrokdecode compatibility](/en/docs/decoders/upstream-compatibility).
