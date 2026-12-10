@@ -3,26 +3,15 @@ title: libsigrokdecode Upstream Compatibility and Fork Extensions
 description: PXView's Python/C decoder architecture, sample interfaces, batched annotations, derived waveforms, and upstream compatibility.
 ---
 
+import { Mermaid } from '@/components/mermaid';
+
 PXView uses the pxview-fork branch of [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode), extending the upstream Python protocol decoding framework with native C decoders, per-channel sample input, and batched result delivery. Python API 3 and native C API 4 share the same decoding-session, sample, and output framework.
 
 **PXView is compatible with upstream libsigrokdecode Python decoder API 3.** Conventional upstream Python decoders can be imported directly into PXView without being rewritten in C. Native C decoders extend, rather than replace, the existing Python decoder ecosystem.
 
 ## Decoder architecture
 
-```text
-                   LogicSnapshot
-                        │
-               libsigrokdecode session
-                        │
-            ┌───────────┴───────────┐
-            │                       │
-       Python API 3            Native C API 4
-       Python modules          DLL / SO modules
-            │                       │
-            └───────────┬───────────┘
-                        │
-              Annotations / Events / Data
-```
+<Mermaid chart={"flowchart TD\nA[\"LogicSnapshot\"] --> B[\"libsigrokdecode session\"]\nB --> C[\"Python API 3\"]\nB --> D[\"Native C API 4\"]\nC --> E[\"Python modules\"]\nD --> F[\"DLL / SO\"]\nE --> G[\"Annotations / events / data\"]\nF --> G"} />
 
 Upstream libsigrokdecode executes protocol decoders through an embedded Python interpreter. The fork adds a native C module loader and uses a common instance-operation interface to manage initialization, execution, termination, and resource release for both decoder types.
 
@@ -55,18 +44,18 @@ The fork replaces the sample-interleaved input buffer with per-channel bitmaps, 
 
 For example, consider eight samples from channels D0 and D1:
 
-```text
-Sample       0 1 2 3 4 5 6 7
-D0           0 1 0 1 0 1 0 1
-D1           1 1 1 1 1 1 1 1
+| Sample | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| D0 | 0 | 1 | 0 | 1 | 0 | 1 | 0 | 1 |
+| D1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| Upstream byte | 02 | 03 | 02 | 03 | 02 | 03 | 02 | 03 |
 
-Upstream: sample-interleaved (1 byte per sample)
-             02 03 02 03 02 03 02 03
+Fork bytes after per-channel packing (earliest sample in the low bit):
 
-Fork: per-channel bitmaps (earliest sample in low bit)
-inbuf[0] ──► AA
-inbuf[1] ──► FF
-```
+| Channel buffer | Bitmap (hex) |
+| --- | --- |
+| inbuf[0] (D0) | 0xAA |
+| inbuf[1] (D1) | 0xFF |
 
 The fork also supports constant channels. If a channel remains high or low throughout the current data block, it can be represented by a null data pointer and a constant level instead of a real bitmap.
 
@@ -86,19 +75,7 @@ This call supplies eight samples from D0 and a constant high level from D1. The 
 
 Hardware SPLIT/CROSS packets and decoder input belong to different layers:
 
-```text
-SPLIT / CROSS packets
-          │
-          ▼
-     LogicSnapshot
-    Per-channel storage
-          │
-          ▼
-      DecoderStack
-          │ srd_session_send()
-          ▼
-    libsigrokdecode
-```
+<Mermaid chart={"flowchart TD\nA[\"SPLIT / CROSS packets\"] --> B[\"LogicSnapshot\"]\nB -->|Per-channel bitmaps| C[\"DecoderStack\"]\nC -->|srd_session_send| D[\"libsigrokdecode\"]"} />
 
 For hardware-side layouts, see [libsigrok upstream compatibility and fork extensions](/en/docs/hardware/upstream-compatibility).
 
@@ -106,19 +83,13 @@ For hardware-side layouts, see [libsigrok upstream compatibility and fork extens
 
 The fork supports combining protocol annotations into batches at the session layer before delivering them to the host. Both Python and C decoders use this mechanism.
 
-```text
-Upstream
+Upstream: each annotation is delivered individually.
 
-Annotation 1 ──► Callback
-Annotation 2 ──► Callback
-Annotation 3 ──► Callback
+<Mermaid chart={"flowchart LR\nA1[\"Annotation 1\"] --> C1[\"Callback 1\"]\nA2[\"Annotation 2\"] --> C2[\"Callback 2\"]\nA3[\"Annotation 3\"] --> C3[\"Callback 3\"]"} />
 
-Fork
+Fork: annotations enter a batch buffer before delivery.
 
-Annotation 1 ──┐
-Annotation 2 ──┼──► Batch ──► Callback
-Annotation 3 ──┘
-```
+<Mermaid chart={"flowchart LR\nA1[\"Annotation 1\"] --> B[\"Batch\"]\nA2[\"Annotation 2\"] --> B\nA3[\"Annotation 3\"] --> B\nB --> C[\"Callback\"]"} />
 
 Each batch holds up to 1024 annotations. Annotation text is allocated in a session-level arena, and memory blocks can be reused after delivery. Full batches trigger callbacks, while remaining annotations are flushed when decoder threads finish and sessions are destroyed.
 
@@ -148,18 +119,7 @@ PXView's DecoderStack already consumes annotations through this interface. Proto
 
 The fork retains upstream's protocol stacking model and extends it to native C decoders. A lower decoder interprets bus traffic, while an upper decoder consumes structured protocol events instead of reading the original waveform again.
 
-```text
-SCL / SDA
-    │
-    ▼
-I2C Decoder ──► Address / Data / ACK
-                        │
-                        ▼
-                Sensor Decoder
-                        │
-                        ▼
-                Registers / Temperature
-```
+<Mermaid chart={"flowchart TD\nA[\"SCL / SDA\"] --> B[\"I2C Decoder\"]\nB -->|Address / Data / ACK| C[\"Sensor Decoder\"]\nC --> D[\"Registers / Temperature\"]"} />
 
 | Lower | Upper | Support |
 | --- | --- | --- |

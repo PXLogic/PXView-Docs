@@ -3,26 +3,15 @@ title: libsigrokdecode 上游兼容性与 Fork 扩展
 description: PXView 的 Python/C 解码器架构、采样接口、批量注释、派生波形及上游兼容性。
 ---
 
+import { Mermaid } from '@/components/mermaid';
+
 PXView 使用 [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode) 的 pxview-fork 分支，在上游 Python 协议解码框架的基础上扩展了原生 C 解码器、逐通道采样输入和批量结果交付机制。Python API 3 与原生 C API 4 共用同一套解码会话、采样数据与输出框架。
 
 **PXView 兼容上游 libsigrokdecode Python 解码器 API 3。** 上游常规 Python 解码器可以直接导入 PXView，无需改写为 C；原生 C 解码器是对原有 Python 解码生态的扩展，而非替代。
 
 ## 解码器架构
 
-```text
-                   LogicSnapshot
-                        │
-               libsigrokdecode session
-                        │
-            ┌───────────┴───────────┐
-            │                       │
-       Python API 3            Native C API 4
-       Python 模块              DLL / SO 模块
-            │                       │
-            └───────────┬───────────┘
-                        │
-               注释 / 协议事件 / 数据
-```
+<Mermaid chart={"flowchart TD\nA[\"LogicSnapshot\"] --> B[\"libsigrokdecode session\"]\nB --> C[\"Python API 3\"]\nB --> D[\"Native C API 4\"]\nC --> E[\"Python 模块\"]\nD --> F[\"DLL / SO\"]\nE --> G[\"注释 / 协议事件 / 数据\"]\nF --> G"} />
 
 上游 libsigrokdecode 通过内嵌 Python 解释器执行协议解码器。Fork 增加了原生 C 模块加载器，并通过统一的实例操作接口管理两种解码器的初始化、执行、结束和资源释放。
 
@@ -55,18 +44,18 @@ Fork 将解码引擎的输入由按采样点交织的缓冲区改为逐通道位
 
 例如 D0、D1 两个通道各有八个采样点：
 
-```text
-采样点       0 1 2 3 4 5 6 7
-D0           0 1 0 1 0 1 0 1
-D1           1 1 1 1 1 1 1 1
+| 采样点 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| D0 | 0 | 1 | 0 | 1 | 0 | 1 | 0 | 1 |
+| D1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| 上游字节 | 02 | 03 | 02 | 03 | 02 | 03 | 02 | 03 |
 
-上游：按采样点交织（每个样本 1 字节）
-             02 03 02 03 02 03 02 03
+Fork 按通道打包后的字节（最低位对应最早的采样点）：
 
-Fork：逐通道位图（最低位对应最早的采样点）
-inbuf[0] ──► AA
-inbuf[1] ──► FF
-```
+| 通道缓冲区 | 位图（十六进制） |
+| --- | --- |
+| inbuf[0] (D0) | 0xAA |
+| inbuf[1] (D1) | 0xFF |
 
 Fork 还支持常量通道。如果某个通道在当前数据块中始终为高或低，可以用空数据指针与常量电平表示，无需为该通道提供实际位图。
 
@@ -86,19 +75,7 @@ srd_session_send(sess, 0, 8,
 
 硬件数据包的 SPLIT/CROSS 与这里的解码器输入属于不同层次：
 
-```text
-SPLIT / CROSS 数据包
-          │
-          ▼
-     LogicSnapshot
-      逐通道存储
-          │
-          ▼
-      DecoderStack
-          │ srd_session_send()
-          ▼
-    libsigrokdecode
-```
+<Mermaid chart={"flowchart TD\nA[\"SPLIT / CROSS 数据包\"] --> B[\"LogicSnapshot\"]\nB -->|逐通道位图| C[\"DecoderStack\"]\nC -->|srd_session_send| D[\"libsigrokdecode\"]"} />
 
 硬件侧数据布局详见 [libsigrok 上游兼容性与 Fork 扩展](/docs/hardware/upstream-compatibility)。
 
@@ -106,19 +83,13 @@ SPLIT / CROSS 数据包
 
 Fork 支持在会话层将多条协议注释合并为一个批次，再统一交付给宿主。批量机制同时服务于 Python 与 C 解码器。
 
-```text
-上游
+上游：每条注释独立交付。
 
-Annotation 1 ──► Callback
-Annotation 2 ──► Callback
-Annotation 3 ──► Callback
+<Mermaid chart={"flowchart LR\nA1[\"Annotation 1\"] --> C1[\"Callback 1\"]\nA2[\"Annotation 2\"] --> C2[\"Callback 2\"]\nA3[\"Annotation 3\"] --> C3[\"Callback 3\"]"} />
 
-Fork
+Fork：注释先进入批缓冲，再统一交付。
 
-Annotation 1 ──┐
-Annotation 2 ──┼──► Batch ──► Callback
-Annotation 3 ──┘
-```
+<Mermaid chart={"flowchart LR\nA1[\"Annotation 1\"] --> B[\"Batch\"]\nA2[\"Annotation 2\"] --> B\nA3[\"Annotation 3\"] --> B\nB --> C[\"Callback\"]"} />
 
 批缓冲的单批容量为 1024 条注释。注释文本通过会话级 Arena 分配，批次交付后内存块可继续复用。满批时触发回调，解码线程结束与会话销毁阶段也会刷新剩余注释。
 
@@ -148,18 +119,7 @@ PXView 的 DecoderStack 已使用该接口接收注释。协议开发者仍然�
 
 Fork 延续了上游的协议堆叠模型，并将其扩展至原生 C 解码器。下层解码器解析总线通信，上层解码器消费结构化协议事件，而不是再次读取原始波形。
 
-```text
-SCL / SDA
-    │
-    ▼
-I2C Decoder ──► Address / Data / ACK
-                        │
-                        ▼
-                Sensor Decoder
-                        │
-                        ▼
-                  寄存器 / 温度
-```
+<Mermaid chart={"flowchart TD\nA[\"SCL / SDA\"] --> B[\"I2C Decoder\"]\nB -->|Address / Data / ACK| C[\"Sensor Decoder\"]\nC --> D[\"寄存器 / 温度\"]"} />
 
 | 下层 | 上层 | 支持情况 |
 | --- | --- | --- |

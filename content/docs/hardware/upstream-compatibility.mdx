@@ -3,6 +3,8 @@ title: libsigrok 上游兼容性与 Fork 扩展
 description: PXView 的设备驱动框架、SPLIT 与 CROSS 采样布局、数据处理架构和扩展接口。
 ---
 
+import { Mermaid } from '@/components/mermaid';
+
 PXView 使用 [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok) 的 pxview-fork 分支。Fork 保留上游 libsigrok 的设备驱动模型、配置接口和采集会话，并扩展硬件支持、采集配置与数据布局。
 
 **上游标准的 SPLIT 采样布局在 PXView 中继续使用，CROSS 是新增的通道分块布局。** 两种布局共用同一套驱动与 Session 数据包接口。
@@ -11,21 +13,7 @@ PXView 使用 [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok) 的 pxvi
 
 libsigrok 通过 sr_dev_driver 统一设备枚举、连接、配置和采集操作。驱动将设备返回的数据组织成 sr_datafeed_packet，通过 sr_session_send 交给会话，再由 PXView 处理波形、测量和协议解码。
 
-```text
-              逻辑分析仪
-                   │
-           USB / 设备协议
-                   │
-             libsigrok 驱动
-                   │
-           sr_session_send()
-                   │
-              PXView Core
-                   │
-       ┌───────────┼───────────┐
-       ▼           ▼           ▼
-      波形         测量       协议解码
-```
+<Mermaid chart={"flowchart TD\nA[\"逻辑分析仪\"] --> B[\"USB / 设备协议\"]\nB --> C[\"libsigrok 驱动\"]\nC --> D[\"sr_session_send()\"]\nD --> E[\"PXView Core\"]\nE --> F[\"波形\"]\nE --> G[\"测量\"]\nE --> H[\"协议解码\"]"} />
 
 Fork 保留上游常用的 sr_dev_open、sr_config_get、sr_config_set、sr_session_start 等接口。新驱动仍使用原有回调模型进行开发，无需引入另一套采集框架。
 
@@ -52,13 +40,11 @@ SPLIT 是上游 libsigrok 的标准布局。在同一时刻采集的所有通道
 
 例如 D0、D1 两个通道，每个样本使用一个字节：
 
-```text
-时间       t0        t1        t2        t3
-         ┌─────┐   ┌─────┐   ┌─────┐   ┌─────┐
-数据     │D1 D0│   │D1 D0│   │D1 D0│   │D1 D0│
-         └─────┘   └─────┘   └─────┘   └─────┘
-          Byte 0    Byte 1    Byte 2    Byte 3
-```
+| 采样时刻 | t0 | t1 | t2 | t3 |
+| --- | --- | --- | --- | --- |
+| 内存字节 | 0 | 1 | 2 | 3 |
+| bit 1 | D1(t0) | D1(t1) | D1(t2) | D1(t3) |
+| bit 0 | D0(t0) | D0(t1) | D0(t2) | D0(t3) |
 
 图中只显示每字节的低两位。unitsize 表示每个样本实际占用的字节数。对于 16 位采样，unitsize 为 2；即使只启用 D0 和 D9，步长仍然是 2 字节，D9 位于第二字节的 bit 1。
 
@@ -75,21 +61,10 @@ CROSS 将一个通道的连续采样点先打包成数据块，再依次排列�
 
 以两个通道、每通道每组 8 字节为例：
 
-```text
-                  Group 0
-         ┌─────────────┬─────────────┐
-         │     D0      │     D1      │
-         │ samples 0–63│ samples 0–63│
-         └─────────────┴─────────────┘
-             8 bytes       8 bytes
-
-                  Group 1
-         ┌─────────────┬─────────────┐
-         │     D0      │     D1      │
-         │samples64–127│samples64–127│
-         └─────────────┴─────────────┘
-             8 bytes       8 bytes
-```
+| 数据组 | D0 | D1 |
+| --- | --- | --- |
+| 0 | 字节 0–7；采样 0–63 | 字节 8–15；采样 0–63 |
+| 1 | 字节 16–23；采样 64–127 | 字节 24–31；采样 64–127 |
 
 每个通道的 8 字节块保存 64 个采样点。两个通道的一组数据占 16 字节；32 字节包含两组，对应每通道 128 个采样点。
 
@@ -150,17 +125,7 @@ logic.data = data;
 
 PXView 的波形存储采用逐通道位图。LogicSnapshot 同时接收 SPLIT 与 CROSS 数据包，异步写入线程根据 format 选择相应处理路径。
 
-```text
-driver → sr_session_send → LogicSnapshot::append_payload
-                              ↓ async queue (format, block_bytes, unitsize)
-                ┌─────────────┴─────────────┐
-                SPLIT                       CROSS
-                append_payload_impl         append_cross_payload
-                按实际通道位提取/转置         通道块搬移
-                └─────────────┬─────────────┘
-                      每通道独立位图 / chunk tree
-                         波形、测量、解码
-```
+<Mermaid chart={"flowchart TD\nA[\"设备驱动\"] --> B[\"sr_session_send()\"]\nB --> C[\"LogicSnapshot::append_payload\"]\nC --> D[\"异步队列\"]\nD -->|SPLIT| E[\"append_payload_impl\"]\nD -->|CROSS| F[\"append_cross_payload\"]\nE --> G[\"按位提取 / 转置\"]\nF --> H[\"通道块搬移\"]\nG --> I[\"逐通道位图 / Chunk Tree\"]\nH --> I\nI --> J[\"波形、测量、解码\"]"} />
 
 SPLIT 路径需要根据实际 unitsize 和物理通道位提取各通道的采样，CROSS 路径则可以直接搬移通道块。异步队列保留 format、block_bytes 和 unitsize，写入线程按完整的 CROSS 分组或实际 SPLIT 步长处理数据。
 

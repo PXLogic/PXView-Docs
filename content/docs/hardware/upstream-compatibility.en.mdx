@@ -3,6 +3,8 @@ title: libsigrok Upstream Compatibility and Fork Extensions
 description: PXView's device driver framework, SPLIT and CROSS sample layouts, data processing architecture, and extended interfaces.
 ---
 
+import { Mermaid } from '@/components/mermaid';
+
 PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). The fork retains upstream libsigrok's device driver model, configuration interfaces, and acquisition sessions, extending hardware support, acquisition configuration, and data layouts.
 
 **The standard upstream SPLIT sample layout remains supported in PXView. CROSS adds a channel-block layout.** Both layouts use the same driver and session packet interfaces.
@@ -11,21 +13,7 @@ PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXL
 
 libsigrok uses sr_dev_driver to unify device enumeration, connection, configuration, and acquisition. Drivers organize received data into sr_datafeed_packet structures and deliver them through sr_session_send. PXView then processes waveforms, measurements, and protocol decoding.
 
-```text
-              Logic analyzer
-                   │
-           USB / device protocol
-                   │
-             libsigrok driver
-                   │
-           sr_session_send()
-                   │
-              PXView Core
-                   │
-       ┌───────────┼───────────┐
-       ▼           ▼           ▼
-    Waveforms  Measurement   Decoding
-```
+<Mermaid chart={"flowchart TD\nA[\"Logic analyzer\"] --> B[\"USB / device protocol\"]\nB --> C[\"libsigrok driver\"]\nC --> D[\"sr_session_send()\"]\nD --> E[\"PXView Core\"]\nE --> F[\"Waveforms\"]\nE --> G[\"Measurement\"]\nE --> H[\"Decoding\"]"} />
 
 The fork retains common upstream interfaces such as sr_dev_open, sr_config_get, sr_config_set, and sr_session_start. New drivers use the existing callback model rather than a separate acquisition framework.
 
@@ -52,13 +40,11 @@ SPLIT is the standard upstream libsigrok layout. Levels from all channels at the
 
 For example, two channels D0 and D1, with one byte per sample:
 
-```text
-Time       t0        t1        t2        t3
-         ┌─────┐   ┌─────┐   ┌─────┐   ┌─────┐
-Data     │D1 D0│   │D1 D0│   │D1 D0│   │D1 D0│
-         └─────┘   └─────┘   └─────┘   └─────┘
-          Byte 0    Byte 1    Byte 2    Byte 3
-```
+| Sample time | t0 | t1 | t2 | t3 |
+| --- | --- | --- | --- | --- |
+| Memory byte | 0 | 1 | 2 | 3 |
+| bit 1 | D1(t0) | D1(t1) | D1(t2) | D1(t3) |
+| bit 0 | D0(t0) | D0(t1) | D0(t2) | D0(t3) |
 
 Only the two low bits of each byte are shown. The unitsize field describes the actual number of bytes per sample. For 16-bit samples, unitsize is 2; even when only D0 and D9 are enabled, the stride remains two bytes and D9 occupies bit 1 of the second byte.
 
@@ -75,21 +61,10 @@ CROSS packs consecutive samples from one channel into a block, then arranges blo
 
 For two channels and eight bytes per channel per group:
 
-```text
-                  Group 0
-         ┌─────────────┬─────────────┐
-         │     D0      │     D1      │
-         │ samples 0–63│ samples 0–63│
-         └─────────────┴─────────────┘
-             8 bytes       8 bytes
-
-                  Group 1
-         ┌─────────────┬─────────────┐
-         │     D0      │     D1      │
-         │samples64–127│samples64–127│
-         └─────────────┴─────────────┘
-             8 bytes       8 bytes
-```
+| Group | D0 | D1 |
+| --- | --- | --- |
+| 0 | Bytes 0–7; samples 0–63 | Bytes 8–15; samples 0–63 |
+| 1 | Bytes 16–23; samples 64–127 | Bytes 24–31; samples 64–127 |
 
 Each eight-byte channel block stores 64 samples. One group of two channels occupies 16 bytes; 32 bytes contains two groups, representing 128 samples per channel.
 
@@ -150,17 +125,7 @@ This table describes the data layout emitted by each driver to the session, rath
 
 PXView's waveform storage uses per-channel bitmaps. LogicSnapshot accepts SPLIT and CROSS packets, and the asynchronous writer selects the processing path based on format.
 
-```text
-driver → sr_session_send → LogicSnapshot::append_payload
-                              ↓ async queue (format, block_bytes, unitsize)
-                ┌─────────────┴─────────────┐
-                SPLIT                       CROSS
-                append_payload_impl         append_cross_payload
-                extract / transpose bits    copy channel blocks
-                └─────────────┬─────────────┘
-                        per-channel bitmap / chunk tree
-                         waveform, measurement, decoding
-```
+<Mermaid chart={"flowchart TD\nA[\"Device driver\"] --> B[\"sr_session_send()\"]\nB --> C[\"LogicSnapshot::append_payload\"]\nC --> D[\"Async queue\"]\nD -->|SPLIT| E[\"append_payload_impl\"]\nD -->|CROSS| F[\"append_cross_payload\"]\nE --> G[\"Extract / transpose bits\"]\nF --> H[\"Copy channel blocks\"]\nG --> I[\"Per-channel bitmap / Chunk Tree\"]\nH --> I\nI --> J[\"Waveform, measurement, decoding\"]"} />
 
 The SPLIT path extracts channel samples using actual unitsize and physical channel bit positions. The CROSS path copies channel blocks directly. The asynchronous queue preserves format, block_bytes, and unitsize; the writer processes complete CROSS groups or uses the actual SPLIT stride.
 
