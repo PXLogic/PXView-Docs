@@ -1,69 +1,154 @@
 ---
 title: libsigrok Upstream Compatibility and Fork Extensions
-description: Compare upstream drivers, public APIs, ABI, SPLIT and CROSS layouts, and PXView extensions.
+description: PXView's device driver framework, SPLIT and CROSS sample layouts, data processing architecture, and extended interfaces.
 ---
 
-## Comparison baseline
+PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). The fork retains upstream libsigrok's device driver model, configuration interfaces, and acquisition sessions, extending hardware support, acquisition configuration, and data layouts.
 
-PXView uses the pxview-fork branch of [PXLogic/libsigrok](https://github.com/PXLogic/libsigrok). This page compares upstream mirror master `0bc24877` with the pinned PXView submodule `e217b9b2` (90 unique commits, 42 changed files). This is a source-level comparison, not certification of every hardware device.
+**The standard upstream SPLIT sample layout remains supported in PXView. CROSS adds a channel-block layout.** Both layouts use the same driver and session packet interfaces.
 
-## Compatibility matrix
+## Device drivers and acquisition framework
 
-| Feature | Upstream baseline | PXView fork | Porting notes |
-| --- | --- | --- | --- |
-| Enumeration, scan, configuration, session | Standard sr_* APIs | Retained and extended | Reuse common source, rebuild and test |
-| Driver callbacks | sr_dev_driver | Retained with internal extensions | Source porting, not a standalone DLL ABI |
-| PXLogic, WCH CH32H417, Sipeed SLogic | Absent in this baseline | Added drivers | Adaptation required for upstream |
-| DSLogic, FX2, Demo | Present | Some implementations modified | Behavior is not guaranteed identical |
-| SPLIT sample-interleaved data | Present (no format field) | Present, default layout | Upstream data semantics retained |
-| CROSS channel-block data | Absent | Present, explicit opt-in | Upstream consumers need conversion |
-| Extended configuration and USB hotplug APIs | No equivalent extensions | Present | Not directly replaceable with upstream |
-| VCD, binary, ISF, CSV, session files | Corresponding modules | Some implementations modified | Verify each format and option |
-| PXL channel-block replay | No equivalent path | Present | Not the standard SR session format |
-| Public structures and ABI | Upstream definitions | Extended structures and enums | No binary replacement guarantee |
-| Build | Autotools | Adds CMake | Use the PXView build chain |
+libsigrok uses sr_dev_driver to unify device enumeration, connection, configuration, and acquisition. Drivers organize received data into sr_datafeed_packet structures and deliver them through sr_session_send. PXView then processes waveforms, measurements, and protocol decoding.
 
-## SPLIT and CROSS coexist
+```text
+              Logic analyzer
+                   │
+           USB / device protocol
+                   │
+             libsigrok driver
+                   │
+           sr_session_send()
+                   │
+              PXView Core
+                   │
+       ┌───────────┼───────────┐
+       ▼           ▼           ▼
+    Waveforms  Measurement   Decoding
+```
 
-Both are `SR_DF_LOGIC` layouts in the fork, not different driver APIs. Upstream `sr_datafeed_logic` contains length, unitsize, and data; the fork adds format and block_bytes. CROSS is an extension, not a replacement for SPLIT.
+The fork retains common upstream interfaces such as sr_dev_open, sr_config_get, sr_config_set, and sr_session_start. New drivers use the existing callback model rather than a separate acquisition framework.
+
+### Hardware support
+
+| Driver | Implementation in the fork |
+| --- | --- |
+| PXLogic | Native USB driver, CROSS packets, extended device configuration |
+| WCH CH32H417 | CH32H417 logic analyzer driver |
+| Sipeed SLogic | SLogic Analyzer driver |
+| DSLogic | Extended configuration and acquisition timing |
+| FX2 | Upstream generic USB logic analyzer driver |
+| Demo | Virtual logic signals, multiple protocol patterns, loop acquisition |
+
+See [Driver API](/en/docs/hardware/api) for driver development and [Device compatibility and USB communication](/en/docs/hardware/connection) for hardware connections.
+
+## Sample layouts: SPLIT and CROSS
+
+Logic samples represent channel levels at successive sample positions. Both layouts store the same kind of digital samples; they differ in how those samples are arranged in memory.
+
+### SPLIT: sample-interleaved layout
+
+SPLIT is the standard upstream libsigrok layout. Levels from all channels at the same instant are packed into one sample, and samples are arranged chronologically.
+
+For example, two channels D0 and D1, with one byte per sample:
+
+```text
+Time       t0        t1        t2        t3
+         ┌─────┐   ┌─────┐   ┌─────┐   ┌─────┐
+Data     │D1 D0│   │D1 D0│   │D1 D0│   │D1 D0│
+         └─────┘   └─────┘   └─────┘   └─────┘
+          Byte 0    Byte 1    Byte 2    Byte 3
+```
+
+Only the two low bits of each byte are shown. The unitsize field describes the actual number of bytes per sample. For 16-bit samples, unitsize is 2; even when only D0 and D9 are enabled, the stride remains two bytes and D9 occupies bit 1 of the second byte.
+
+To read channel ch at sample s:
+
+```c
+uint8_t level =
+    (data[s * unitsize + ch / 8] >> (ch % 8)) & 1;
+```
+
+### CROSS: channel-block layout
+
+CROSS packs consecutive samples from one channel into a block, then arranges blocks from different channels in order. This layout matches PXLogic hardware's channel-block transfer format.
+
+For two channels and eight bytes per channel per group:
+
+```text
+                  Group 0
+         ┌─────────────┬─────────────┐
+         │     D0      │     D1      │
+         │ samples 0–63│ samples 0–63│
+         └─────────────┴─────────────┘
+             8 bytes       8 bytes
+
+                  Group 1
+         ┌─────────────┬─────────────┐
+         │     D0      │     D1      │
+         │samples64–127│samples64–127│
+         └─────────────┴─────────────┘
+             8 bytes       8 bytes
+```
+
+Each eight-byte channel block stores 64 samples. One group of two channels occupies 16 bytes; 32 bytes contains two groups, representing 128 samples per channel.
+
+The fork also supports variable block widths. With block_bytes set to 16, each channel has 128 samples per group.
+
+Let N be the packed channel count, B be block_bytes, and ordinal be the channel's position in the producer-defined order. To read sample s:
+
+```c
+uint64_t group = s / (8 * B);
+uint64_t byte  = (s % (8 * B)) / 8;
+uint64_t bit   = s % 8;
+
+uint8_t level =
+    (data[(group * N + ordinal) * B + byte] >> bit) & 1;
+```
+
+### Data packet interface
+
+Both layouts are delivered through SR_DF_LOGIC packets. The fork adds format and block_bytes to the upstream sr_datafeed_logic structure.
 
 | Field | SPLIT | CROSS |
 | --- | --- | --- |
 | format | LA_SPLIT_DATA = 0 | LA_CROSS_DATA = 1 |
 | length | Total bytes | Total bytes |
-| unitsize | Actual bytes transmitted per sample instant | Not used for parsing |
-| block_bytes | Ignored, zeroed | Bytes per channel per group, default 8; multiples of 8 in 8..8192 |
-| Samples per channel | length / unitsize | length × 8 / packed channel count (complete blocks) |
-| Bit addressing | Bit ch % 8 of data[s × unitsize + ch / 8] | Bit bit of data[(group × N + ordinal) × B + byte] |
+| unitsize | Actual bytes per sample | Not used for parsing |
+| block_bytes | Ignored | Bytes per channel per group |
+| Samples per channel | length / unitsize | length × 8 / N (complete blocks) |
 
-For CROSS, N is the packed channel count and B is block_bytes; group = s / (8 × B), byte = (s % (8 × B)) / 8, and bit = s % 8, using integer division. The channel ordinal must match the producer's order. SPLIT's ch denotes the actual bit position, not an arbitrary renumbering of enabled channels.
+The default CROSS block width is eight bytes. Valid widths are multiples of eight from 8 to 8192 bytes. The session normalizes non-CROSS format markers and falls back to the default for invalid CROSS widths.
 
-```text
-SPLIT (16-bit sample):
-[s0: low byte, high byte][s1: low byte, high byte]...
+When emitting data, a driver can zero-initialize the packet payload and set the actual layout:
 
-CROSS (N=2, B=8):
-[D0: samples 0..63][D1: samples 0..63]
-[D0: samples 64..127][D1: samples 64..127]...
+```c
+struct sr_datafeed_logic logic = {0};
+logic.length = length;
+logic.unitsize = unitsize;
+logic.format = LA_SPLIT_DATA;
+logic.data = data;
 ```
 
-For fixed 16-bit SPLIT with only D0 and D9 enabled, unitsize is still 2; D9 is bit 1 of the second byte. Do not derive the stride from enabled channel count. CROSS with two channels, 8 bytes per channel per group, and total length 32 bytes represents 128 samples per channel.
+A CROSS driver sets format to LA_CROSS_DATA and supplies its actual block_bytes.
 
-## What do the current drivers actually emit?
+### Driver output layouts
 
-| Producer | Layout | Source |
-| --- | --- | --- |
-| PXLogic | CROSS, device-selected width (8/16B, etc.) | hardware/pxlogic/pxlogic.c |
-| Demo | CROSS, 8B; direct generation or conversion | hardware/demo/protocol.c |
-| FX2 | SPLIT | hardware/fx2lafw/protocol.c |
-| DSLogic | SPLIT, channel blocks reordered into uint16_t samples | hardware/dreamsourcelab-dslogic/protocol.c |
-| WCH CH32H417 | SPLIT, actual unitsize preserved | hardware/wch-ch32h417/protocol.c |
-| Sipeed SLogic | SPLIT, reshape packed data below 8 channels | hardware/sipeed-slogic-analyzer/api.c |
-| PXL replay | CROSS complete groups + SPLIT tail | src/session_driver.c |
+| Producer | Session output layout |
+| --- | --- |
+| PXLogic | CROSS, device-selected block width |
+| Demo | CROSS, eight-byte blocks |
+| FX2 | SPLIT |
+| DSLogic | SPLIT, driver reorders channel blocks into uint16_t samples |
+| WCH CH32H417 | SPLIT, actual unitsize retained |
+| Sipeed SLogic | SPLIT, packed data reshaped below eight channels |
+| PXL file replay | CROSS complete groups + SPLIT tail |
 
-The hardware wire layout does not determine the DSLogic driver's output layout. This table describes actual packets sent to sr_session_send.
+This table describes the data layout emitted by each driver to the session, rather than the device's USB transfer format.
 
 ## From drivers to a common snapshot
+
+PXView's waveform storage uses per-channel bitmaps. LogicSnapshot accepts SPLIT and CROSS packets, and the asynchronous writer selects the processing path based on format.
 
 ```text
 driver → sr_session_send → LogicSnapshot::append_payload
@@ -77,22 +162,52 @@ driver → sr_session_send → LogicSnapshot::append_payload
                          waveform, measurement, decoding
 ```
 
-src/session.c normalizes non-CROSS markers to SPLIT and falls back to 8 for invalid CROSS widths. New code must zero-initialize payloads and explicitly set format; do not rely on uninitialized fields happening not to equal CROSS.
+The SPLIT path extracts channel samples using actual unitsize and physical channel bit positions. The CROSS path copies channel blocks directly. The asynchronous queue preserves format, block_bytes, and unitsize; the writer processes complete CROSS groups or uses the actual SPLIT stride.
 
-The async queue preserves all three metadata fields. The worker truncates CROSS to complete N × B blocks and retains the producer's actual SPLIT unitsize. Both paths write the same kind of per-channel storage. CROSS avoids per-bit deinterleaving in the USB callback, not all copying along the path.
+CROSS reduces per-bit deinterleaving and reordering. The PXLogic driver can deliver raw channel blocks to the session without converting them into SPLIT in the USB callback. Both paths write to the same per-channel Chunk Tree, which is shared by waveform display, measurement, and decoding.
 
-Constrained format transitions are possible in one snapshot. For example, PXL replay uses 64-sample CROSS groups and SPLIT for the tail shorter than 64 samples. Wide CROSS blocks (B > 8) are rejected if an unfinished u64 residue remains. Do not assume arbitrary transitions or block fragmentation are safe. Sparse-channel replay also requires checking ordinal versus physical-bit mapping.
+PXL file replay also uses both layouts: complete 64-sample groups use CROSS, while the remaining tail shorter than 64 samples uses SPLIT. Wide CROSS blocks (B greater than 8) require any preceding unfinished u64 residue to be processed first.
 
-## API and ABI
+See [libsigrokdecode upstream compatibility and fork extensions](/en/docs/decoders/upstream-compatibility) for how the decoding engine reads the common snapshot.
 
-The fork adds public declarations including sr_listen_hotplug, sr_close_hotplug, sr_dev_inst_usb_speed_get, sr_dev_inst_libusb_device_get, sr_dev_inst_usb_vidpid_get, sr_dev_inst_model_set, sr_dev_inst_free, sr_session_load_file_device, and sr_input_release_sdi, along with SR_CONF_* device configuration keys and types such as SR_DF_DSO.
+## Device configuration and USB extensions
 
-Some added fields can occupy existing alignment padding on particular platforms, but identical offsets do not establish semantic compatibility or guarantee all structure and symbol ABIs. Do not replace PXView's build artifacts with a system upstream libsigrok binary.
+The fork extends the standard SR_CONF_* configuration model with options for PXView devices. Configuration remains accessible through sr_config_get and sr_config_set, with supported options provided by each driver.
 
-When porting upstream drivers, retain SPLIT semantics, actual sample stride, and physical channel bits. Choose CROSS only for actual channel-block output. Rebuild against the project's headers and test trigger, sample counts, sparse channels, stop/restart, and file replay.
+| Configuration key | Purpose |
+| --- | --- |
+| SR_CONF_LOOP_MODE | Loop acquisition mode |
+| SR_CONF_TRIGGER_POS | Trigger position |
+| SR_CONF_HW_DEPTH | Hardware sample depth |
+| SR_CONF_THRESHOLD / SR_CONF_VTH | Logic-level threshold |
+| SR_CONF_USB_SPEED / SR_CONF_USB30_SUPPORT | USB speed and USB 3.0 support |
+| SR_CONF_CHANNEL_MODE | Channel operating mode |
 
-## Source references
+USB device management also gains public interfaces:
 
-- [Fork](https://github.com/PXLogic/libsigrok/tree/e217b9b2) and [upstream baseline](https://github.com/PXLogic/libsigrok/tree/0bc24877): include/libsigrok/libsigrok.h, proto.h, src/session.c, src/session_driver.c, src/hardware.
-- PXView/pv/data/snapshot/logicsnapshot.cpp, logicsnapshot_diskcache_writer.cpp.
-- [Acquisition lifecycle and data formats](/en/docs/hardware/datafeed), [driver API](/en/docs/hardware/api), [libsigrokdecode compatibility](/en/docs/decoders/upstream-compatibility).
+| Interface | Purpose |
+| --- | --- |
+| sr_listen_hotplug / sr_close_hotplug | Start and stop hotplug monitoring |
+| sr_dev_inst_usb_speed_get | Obtain device USB speed |
+| sr_dev_inst_libusb_device_get | Obtain associated libusb device |
+| sr_dev_inst_usb_vidpid_get | Obtain device VID/PID |
+| sr_dev_inst_model_set | Set device model |
+
+For file input and output, the fork extends session metadata and PXL channel-block replay, and updates modules including VCD and CSV. The sr_session_load_file_device interface provides file-device loading.
+
+## Upstream compatibility
+
+| Feature | Upstream libsigrok | PXView fork |
+| --- | --- | --- |
+| Device enumeration, configuration, acquisition sessions | Supported | Retained and extended |
+| sr_dev_driver callback model | Supported | Retained and extended |
+| SPLIT sample layout | Supported | Supported |
+| CROSS sample layout | — | Supported |
+| PXLogic, CH32H417, Sipeed SLogic drivers | — | Supported |
+| Extended configuration and USB hotplug interfaces | — | Supported |
+| PXL channel-block replay | — | Supported |
+| Build system | Autotools | Adds CMake |
+
+Upstream driver source can reuse the existing device and session model and retain SPLIT semantics. When porting, rebuild with the fork's headers and preserve actual unitsize and channel bit mappings. Public structures, configuration enums, and interfaces have been extended, so an upstream library binary cannot directly replace the fork's build.
+
+This article compares [fork e217b9b2](https://github.com/PXLogic/libsigrok/tree/e217b9b2) with [upstream baseline 0bc24877](https://github.com/PXLogic/libsigrok/tree/0bc24877). Packet definitions are in include/libsigrok/libsigrok.h, driver and session implementations in src/hardware, src/session.c, and src/session_driver.c, and snapshot processing in PXView/pv/data/snapshot/.

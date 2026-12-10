@@ -1,99 +1,232 @@
 ---
 title: libsigrokdecode 上游兼容性与 Fork 扩展
-description: 区分 Python PD API 3、原生 C PD API 4、宿主 C API 和二进制 ABI 的兼容范围。
+description: PXView 的 Python/C 解码器架构、采样接口、批量注释、派生波形及上游兼容性。
 ---
 
-## 对比基线
+PXView 使用 [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode) 的 pxview-fork 分支，在上游 Python 协议解码框架的基础上扩展了原生 C 解码器、逐通道采样输入和批量结果交付机制。Python API 3 与原生 C API 4 共用同一套解码会话、采样数据与输出框架。
 
-PXView 使用 [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode) 的 pxview-fork 分支。本页比较上游镜像 `71f4514` 与 PXView 固定子模块 `f92c34f`（29 个独有提交，825 个变更文件）。库包版本、解码器 API 版本和宿主 ABI 是三个不同概念。
+**PXView 兼容上游 libsigrokdecode Python 解码器 API 3。** 上游常规 Python 解码器可以直接导入 PXView，无需改写为 C；原生 C 解码器是对原有 Python 解码生态的扩展，而非替代。
 
-## 兼容性矩阵
+## 解码器架构
 
-| 项目 | 上游基线 | PXView Fork | 移植说明 |
-| --- | --- | --- | --- |
-| Python PD api_version = 3 | 支持 | 支持，加载器检查版本 | 常见 Python PD 源码可复用 |
-| wait、has_channel、register、put | 支持 | 保留 | 仍需验证输出和生命周期 |
-| OUTPUT_ANN、PYTHON、BINARY、META | 支持 | 保留对应处理路径 | 核对协议对象和结果 |
-| Python OUTPUT_LOGIC | 有处理路径 | 保留常量，但 put 无对应分支 | 不能假定行为兼容 |
-| Python → Python 堆叠 | 支持 | 支持 | 核对协议 ID、数据对象 |
-| 原生 C PD API 4 | 无 | 支持 DLL/SO | Fork 专属 |
-| C → C、Python → C 堆叠 | 无 | 支持 | 核对桥接协议定义 |
-| C → Python 堆叠 | 无 | 显式拒绝 | 不支持 |
-| 批量注释回调 | 无相同接口 | 支持 | 宿主程序需适配 |
-| 用户路径、热重载与同名冲突 | 无同等机制 | 扩展支持 | 以当前加载规则为准 |
-| 宿主 C API | 上游声明 | 部分签名及数据模型改变 | 不完全源码兼容 |
-| 二进制 ABI | 上游自身定义 | 公共结构及签名改变 | 不可直接替换 |
-
-## Python API 3：兼容范围与例外
-
-decoder.c 的加载器接受 api_version = 3。常见 PD 使用以下接口：
-
-```python
-import sigrokdecode as srd
-
-class Decoder(srd.Decoder):
-    api_version = 3
-    # 此处省略协议元数据与生命周期方法
-    def start(self):
-        self.out_ann = self.register(srd.OUTPUT_ANN)
+```text
+                   LogicSnapshot
+                        │
+               libsigrokdecode session
+                        │
+            ┌───────────┴───────────┐
+            │                       │
+       Python API 3            Native C API 4
+       Python 模块              DLL / SO 模块
+            │                       │
+            └───────────┬───────────┘
+                        │
+               注释 / 协议事件 / 数据
 ```
 
-同一个 API 版本号不等于每个输出类型、调用行为都完全相同。module_sigrokdecode.c 仍导出 OUTPUT_LOGIC，但当前 type_decoder.c 的 Decoder_put 只处理 ANN、PYTHON、BINARY、META；其他类型进入 invalid output type 分支。上游有使用 OUTPUT_LOGIC 的 pca9571 和 tca6408a，移植这类生成逻辑波形的 PD 必须单独适配和测试。原生 C 的逻辑输出接口是另一条路径，不代表 Python 的该分支已实现。
+上游 libsigrokdecode 通过内嵌 Python 解释器执行协议解码器。Fork 增加了原生 C 模块加载器，并通过统一的实例操作接口管理两种解码器的初始化、执行、结束和资源释放。
 
-上游 Python PD 可以优先直接复用，但需要核对依赖模块、通道和选项、输出类别、协议堆叠、异常处理及结束时的结果。Fork 中修改过的 PD 反向移植也要检查是否使用扩展。
+Python 解码器适合快速开发、自定义协议及复用现有模块；C 解码器则适合高速总线、密集边沿处理和连续波形重建。两种实现可以在 PXView 中并存。
 
-## 原生 C API 4
+| | Python 解码器 | C 解码器 |
+| --- | --- | --- |
+| 接口版本 | API 3 | API 4 |
+| 源码目录 | `decoders/` | `c_decoders/` |
+| 模块形式 | `__init__.py`、`pd.py` | DLL / SO |
+| 等待采样条件 | `self.wait()` | `c_wait()` |
+| 获取当前采样号 | `self.samplenum` | `di_samplenum()` |
+| 输出注释 | `self.put()` | `c_put()` |
+| 输出协议事件 | `OUTPUT_PYTHON` | `c_proto()` |
 
-Fork 通过 srd_c_decoder、srd_c_decoder_entry、srd_c_decoder_api_version 等定义加载原生模块。当前 API_VERSION 和 MIN_VERSION 均为 4；加载器按版本检查，不应把不同接口版本或平台的 DLL/SO 混用。
+### 高速采样访问
 
-| 接口 | 用途 |
-| --- | --- |
-| c_wait / c_pin | 等待条件与读取逻辑电平 |
-| c_put / c_put_v | 注释输出 |
-| c_proto / decode_upper | 协议输出与堆叠输入 |
-| c_put_logic / c_put_analog | 原生逻辑与模拟输出接口 |
-| srd_c_decoder_load | 宿主加载原生模块 |
+原生 C 解码器除了使用 c_wait 按条件读取采样，还可以通过位打包接口直接处理一段数据：
 
-原生模块须使用匹配的头文件与构建配置编译。上游没有这个 C PD 框架，不能将 C 模块直接复制给原版 PulseView。更多见 [C API v4](/docs/decoders/c-api) 和 [协议堆叠](/docs/decoders/stacking)。
+- `c_fetch_packed_multi()`：获取多个通道的位图、常量电平、起始采样号和位偏移。
+- `c_consume_samples()`：提交已处理的采样数量并推进当前位置。
 
-## 宿主 C API 的明确差异
+TDM 音频解码器 `tdm_audio_fast.c` 与 PWM 波形解码器 `pwm_waveform_c.c` 采用了这一接口。相比频繁地在每个边沿进入等待函数，批量读取使解码器可以在自己的循环中处理整个采样区域。
 
-上游声明：
+相关文档：[Python 解码器开发](/docs/decoders/python-decoder)、[C 解码器开发](/docs/decoders/c-decoder)、[C API v4](/docs/decoders/c-api)、[C 性能优化](/docs/decoders/c-performance)。
+
+## 逐通道采样输入
+
+Fork 将解码引擎的输入由按采样点交织的缓冲区改为逐通道位图，与 PXView 的 LogicSnapshot 存储布局相对应。DecoderStack 可以向引擎传递各通道的数据块，而无需将它们重新交织成样本数组。
+
+例如 D0、D1 两个通道各有八个采样点：
+
+```text
+采样点       0 1 2 3 4 5 6 7
+D0           0 1 0 1 0 1 0 1
+D1           1 1 1 1 1 1 1 1
+
+上游：按采样点交织（每个样本 1 字节）
+             02 03 02 03 02 03 02 03
+
+Fork：逐通道位图（最低位对应最早的采样点）
+inbuf[0] ──► AA
+inbuf[1] ──► FF
+```
+
+Fork 还支持常量通道。如果某个通道在当前数据块中始终为高或低，可以用空数据指针与常量电平表示，无需为该通道提供实际位图。
+
+### 宿主输入接口
 
 ```c
-int srd_session_start(struct srd_session *sess);
-int srd_session_send(struct srd_session *sess,
-    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
-    const uint8_t *inbuf, uint64_t inbuflen, uint64_t unitsize);
-int srd_session_send_eof(struct srd_session *sess);
+/* 已建立并启动的解码会话 sess */
+const uint8_t d0[] = {0xAA};
+const uint8_t *channels[] = {d0, NULL};
+const uint8_t constants[] = {0, 1};
+
+srd_session_send(sess, 0, 8,
+                 channels, constants, 8, NULL);
 ```
 
-Fork 当前声明：
+上述调用向引擎提供 D0 的八个采样点与 D1 的恒高电平。当前 PXView 宿主使用左闭右开的范围 [start, end)，长度参数传入采样点数 end - start。各通道缓冲区在调用返回前保持有效。
+
+硬件数据包的 SPLIT/CROSS 与这里的解码器输入属于不同层次：
+
+```text
+SPLIT / CROSS 数据包
+          │
+          ▼
+     LogicSnapshot
+      逐通道存储
+          │
+          ▼
+      DecoderStack
+          │ srd_session_send()
+          ▼
+    libsigrokdecode
+```
+
+硬件侧数据布局详见 [libsigrok 上游兼容性与 Fork 扩展](/docs/hardware/upstream-compatibility)。
+
+## 批量注释交付
+
+Fork 支持在会话层将多条协议注释合并为一个批次，再统一交付给宿主。批量机制同时服务于 Python 与 C 解码器。
+
+```text
+上游
+
+Annotation 1 ──► Callback
+Annotation 2 ──► Callback
+Annotation 3 ──► Callback
+
+Fork
+
+Annotation 1 ──┐
+Annotation 2 ──┼──► Batch ──► Callback
+Annotation 3 ──┘
+```
+
+批缓冲的单批容量为 1024 条注释。注释文本通过会话级 Arena 分配，批次交付后内存块可继续复用。满批时触发回调，解码线程结束与会话销毁阶段也会刷新剩余注释。
+
+这一机制减少了高密度解码中的回调次数与频繁的内存分配。对于恰好填满各批次的 102400 条注释，交付次数可由 102400 次降为 100 次。
+
+### 批量回调接口
 
 ```c
-int srd_session_start(struct srd_session *sess, char **error);
-int srd_session_send(struct srd_session *sess,
-    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
-    const uint8_t **inbuf, const uint8_t *inbuf_const,
-    uint64_t inbuflen, char **error);
-int srd_session_end(struct srd_session *sess, char **error);
+static void on_batch(struct srd_ann_batch *batch, void *user)
+{
+    for (size_t i = 0; i < batch->n; ++i) {
+        const struct srd_ann_item *ann = &batch->items[i];
+        /* 使用采样范围、注释类别和文本 */
+    }
+}
+
+/* 启动会话前注册 */
+srd_pd_output_callback_add_batch(sess, SRD_OUTPUT_ANN,
+                                 on_batch, NULL);
 ```
 
-Fork 更改了采样输入接口、结束接口和错误返回，并增加批量注释 API（srd_pd_output_callback_add_batch、srd_ann_batch_flush）以及搜索路径管理。宿主应按当前实现重新适配；不能仅因为符号名称相同就混用动态库。srd_decoder_inst 等公共结构也有变化。
+每条批量注释包含采样范围、注释类别、文本、数值以及产生该注释的解码器。文本在回调期间有效，宿主需要持久化时可以复制到自己的结果存储中。
 
-## 移植前的检查
+PXView 的 DecoderStack 已使用该接口接收注释。协议开发者仍然使用原来的 self.put 或 c_put，无需修改注释生成逻辑。
 
-| 移植方向 | 建议 |
-| --- | --- |
-| 上游 Python PD → Fork | 先尝试加载，验证输出和堆叠，检查 OUTPUT_LOGIC |
-| Fork Python PD → 上游 | 检查新增接口、依赖及协议对象 |
-| Fork C PD → 上游 | 需要重写为上游支持的 Python PD 或移植引擎 |
-| 上游宿主应用 → Fork | 修改会话 API 和数据传递，重新编译 |
-| 原版库二进制 → PXView | 不支持直接替换 |
+## 协议堆叠
 
-对解码器使用已知协议波形验证起止采样号、位序、注释文本、二进制输出和堆叠结果，再测试分块输入、终止与重新开始。此表依据源码对比，不宣称所有 PD 已逐个执行兼容测试。
+Fork 延续了上游的协议堆叠模型，并将其扩展至原生 C 解码器。下层解码器解析总线通信，上层解码器消费结构化协议事件，而不是再次读取原始波形。
 
-## 源码依据
+```text
+SCL / SDA
+    │
+    ▼
+I2C Decoder ──► Address / Data / ACK
+                        │
+                        ▼
+                Sensor Decoder
+                        │
+                        ▼
+                  寄存器 / 温度
+```
 
-- [Fork](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) 与 [上游基线](https://github.com/PXLogic/libsigrokdecode/tree/71f4514)：libsigrokdecode.h、decoder.c、module_sigrokdecode.c、type_decoder.c、instance.c、session.c、c_decoder_api.c。
-- [解码器概述](/docs/decoders)、[Python API](/docs/decoders/python-api)、[libsigrok 兼容性](/docs/hardware/upstream-compatibility)。
+| 下层 | 上层 | 支持情况 |
+| --- | --- | --- |
+| Python | Python | 支持 |
+| Python | C | 支持，通过协议事件桥接 |
+| C | C | 支持 |
+| C | Python | 不支持 |
+
+Python 下层通过 OUTPUT_PYTHON 输出协议事件，C 下层通过 c_proto 输出带类型的字段。原生 C 上层使用 decode_upper 接收下层事件。
+
+使用已有 Python 上层模块时，选择 Python 下层；采用全 C 实现时，可以使用 C 到 C 的堆叠方式。完整示例见 [多层协议堆叠](/docs/decoders/stacking)。
+
+## 派生波形输出
+
+除注释、二进制数据与协议事件外，原生 C 解码器还可以输出根据数字采样计算出的逻辑或模拟数据。
+
+| 输出接口 | 实际解码器 | 用途 |
+| --- | --- | --- |
+| `c_put_logic()` | PCA9571、TCA6408A | 从 GPIO 扩展器寄存器值还原引脚电平 |
+| `c_put_analog_timed()` | PWM waveform | 根据脉冲宽度和周期生成派生模拟数据 |
+| `c_put_analog_timed()` | TDM audio fast | 从数字音频帧提取音频采样 |
+
+这些数据具有对应的采样时间位置，可以用来表达原始数字波形中携带的其他信号。派生模拟数据由协议解码计算得到，并非硬件额外采集的模拟通道。
+
+## Python 解码器扩展
+
+### 用户解码器管理
+
+Fork 提供独立的用户解码器搜索路径及重新扫描机制。自定义模块可以通过界面导入，也可以直接复制到用户目录。加载器在 ID 或名称冲突时为后加载的定义分配后缀，使不同版本能够共存。
+
+用户目录、安装方式和重新加载步骤见 [Python 解码器开发](/docs/decoders/python-decoder)。
+
+### Free-threaded Python
+
+Fork 支持使用 PEP 703 free-threaded Python 构建。引擎为共享解码器列表及实例数据增加显式同步，并将内嵌 sigrokdecode 模块声明为不需要 GIL。
+
+使用对应的 Python 构建时，Python 解码器可以在无 GIL 模式下运行；使用传统 Python 构建时仍受 GIL 约束。原生 C 解码器不依赖 Python 字节码执行。
+
+## 上游兼容性
+
+| 功能 | 上游 libsigrokdecode | PXView Fork |
+| --- | --- | --- |
+| Python PD API | 3 | 3 |
+| 原生 C PD API | — | 4 |
+| Python 注释、协议、二进制与元数据输出 | 支持 | 支持 |
+| Python OUTPUT_LOGIC | 支持 | 当前 put 未实现该输出 |
+| Python → Python 堆叠 | 支持 | 支持 |
+| Python → C / C → C 堆叠 | — | 支持 |
+| 逐通道位图输入 | — | 支持 |
+| 常量通道 | — | 支持 |
+| C 批量位打包访问 | — | 支持 |
+| 批量注释 | — | 支持，每批最多 1024 条 |
+| PEP 703 构建适配 | — | 支持 |
+| 用户目录重扫与冲突处理 | — | 支持 |
+
+常规上游 Python API 3 模块可以通过用户解码器目录导入，继续使用原有的 wait、register 和 put 接口。对于使用 OUTPUT_LOGIC 的 Python 模块，如 PCA9571 和 TCA6408A，Fork 提供了相应的原生 C 实现。
+
+### 宿主 C API
+
+直接使用 libsigrokdecode 的应用需要适配 Fork 的会话接口：
+
+| 操作 | 上游 | Fork |
+| --- | --- | --- |
+| 启动 | `srd_session_start(sess)` | `srd_session_start(sess, error)` |
+| 输入 | `srd_session_send(sess, start, end, buf, len, unitsize)` | `srd_session_send(sess, start, end, channels, constants, count, error)` |
+| 结束 | `srd_session_send_eof(sess)` | `srd_session_end(sess, error)` |
+
+Fork 的结束接口通过统一分派调用 Python/C 解码器及其上层的结束回调。宿主 API 与公共结构的变更意味着应用需要使用 Fork 头文件重新编译。
+
+本文基于 [Fork f92c34f](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) 与 [上游基线 71f4514](https://github.com/PXLogic/libsigrokdecode/tree/71f4514)。源码入口为 instance.c、session.c、c_decoder_api.c、ann_batch.c 与 decoder.c。

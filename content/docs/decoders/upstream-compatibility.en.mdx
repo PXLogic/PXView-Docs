@@ -1,99 +1,232 @@
 ---
 title: libsigrokdecode Upstream Compatibility and Fork Extensions
-description: Distinguish compatibility of Python PD API 3, native C PD API 4, host C API, and binary ABI.
+description: PXView's Python/C decoder architecture, sample interfaces, batched annotations, derived waveforms, and upstream compatibility.
 ---
 
-## Comparison baseline
+PXView uses the pxview-fork branch of [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode), extending the upstream Python protocol decoding framework with native C decoders, per-channel sample input, and batched result delivery. Python API 3 and native C API 4 share the same decoding-session, sample, and output framework.
 
-PXView uses the pxview-fork branch of [PXLogic/libsigrokdecode](https://github.com/PXLogic/libsigrokdecode). This page compares upstream mirror `71f4514` with the pinned PXView submodule `f92c34f` (29 unique commits, 825 changed files). The library package version, decoder API version, and host ABI are different concepts.
+**PXView is compatible with upstream libsigrokdecode Python decoder API 3.** Conventional upstream Python decoders can be imported directly into PXView without being rewritten in C. Native C decoders extend, rather than replace, the existing Python decoder ecosystem.
 
-## Compatibility matrix
+## Decoder architecture
 
-| Feature | Upstream baseline | PXView fork | Porting notes |
-| --- | --- | --- | --- |
-| Python PD api_version = 3 | Supported | Supported, version checked by loader | Common Python PD source is reusable |
-| wait, has_channel, register, put | Supported | Retained | Verify output and lifecycle |
-| OUTPUT_ANN, PYTHON, BINARY, META | Supported | Corresponding paths retained | Check protocol objects and results |
-| Python OUTPUT_LOGIC | Has a handler | Constant retained, no matching put branch | Behavioral compatibility not guaranteed |
-| Python → Python stacking | Supported | Supported | Check protocol IDs and data objects |
-| Native C PD API 4 | Absent | DLL/SO supported | Fork-specific |
-| C → C, Python → C stacking | Absent | Supported | Check bridge protocol definitions |
-| C → Python stacking | Absent | Explicitly rejected | Unsupported |
-| Batched annotation callbacks | No equivalent API | Supported | Host adaptation required |
-| User paths, hot reload, name conflicts | No equivalent mechanism | Extended support | Follow current loader rules |
-| Host C API | Upstream declarations | Some signatures and data models changed | Not fully source-compatible |
-| Binary ABI | Upstream definitions | Public structures and signatures changed | Not a drop-in replacement |
-
-## Python API 3: scope and exceptions
-
-The loader in decoder.c accepts api_version = 3. Common PDs use these interfaces:
-
-```python
-import sigrokdecode as srd
-
-class Decoder(srd.Decoder):
-    api_version = 3
-    # Protocol metadata and lifecycle methods omitted here.
-    def start(self):
-        self.out_ann = self.register(srd.OUTPUT_ANN)
+```text
+                   LogicSnapshot
+                        │
+               libsigrokdecode session
+                        │
+            ┌───────────┴───────────┐
+            │                       │
+       Python API 3            Native C API 4
+       Python modules          DLL / SO modules
+            │                       │
+            └───────────┬───────────┘
+                        │
+              Annotations / Events / Data
 ```
 
-The same API version number does not imply identical behavior for every output type or call. module_sigrokdecode.c still exports OUTPUT_LOGIC, but Decoder_put in the current type_decoder.c handles only ANN, PYTHON, BINARY, and META; other types reach the invalid output type branch. Upstream pca9571 and tca6408a use OUTPUT_LOGIC. PDs generating logic waveforms therefore require separate adaptation and testing. Native C logic output is a separate path and does not establish support for this Python branch.
+Upstream libsigrokdecode executes protocol decoders through an embedded Python interpreter. The fork adds a native C module loader and uses a common instance-operation interface to manage initialization, execution, termination, and resource release for both decoder types.
 
-Try reusing upstream Python PDs directly, but check dependencies, channels and options, output classes, protocol stacking, exceptions, and results at termination. When porting modified fork PDs back upstream, check for extensions.
+Python decoders are convenient for rapid development, custom protocols, and reuse of existing modules. C decoders are useful for high-speed buses, dense edge processing, and continuous waveform reconstruction. Both implementations can coexist in PXView.
 
-## Native C API 4
+| | Python decoders | C decoders |
+| --- | --- | --- |
+| Interface version | API 3 | API 4 |
+| Source directory | `decoders/` | `c_decoders/` |
+| Module format | `__init__.py`, `pd.py` | DLL / SO |
+| Wait for sample condition | `self.wait()` | `c_wait()` |
+| Current sample number | `self.samplenum` | `di_samplenum()` |
+| Emit annotations | `self.put()` | `c_put()` |
+| Emit protocol events | `OUTPUT_PYTHON` | `c_proto()` |
 
-The fork loads native modules using definitions including srd_c_decoder, srd_c_decoder_entry, and srd_c_decoder_api_version. Current API_VERSION and MIN_VERSION are both 4. The loader checks versions; do not mix DLL/SO modules from different API versions or platforms.
+### High-speed sample access
 
-| Interface | Purpose |
-| --- | --- |
-| c_wait / c_pin | Wait for conditions and read logic levels |
-| c_put / c_put_v | Emit annotations |
-| c_proto / decode_upper | Protocol output and stacked input |
-| c_put_logic / c_put_analog | Native logic and analog output APIs |
-| srd_c_decoder_load | Host-side native module loading |
+In addition to reading samples by condition through c_wait, native C decoders can process a region of packed samples directly:
 
-Build native modules using matching headers and build configuration. Upstream has no such C PD framework; native modules cannot simply be copied into upstream PulseView. See [C API v4](/en/docs/decoders/c-api) and [Protocol stacking](/en/docs/decoders/stacking).
+- `c_fetch_packed_multi()`: obtain per-channel bitmaps, constant levels, the starting sample number, and the bit offset.
+- `c_consume_samples()`: commit the number of processed samples and advance the current position.
 
-## Concrete host C API differences
+The TDM audio decoder `tdm_audio_fast.c` and PWM waveform decoder `pwm_waveform_c.c` use these interfaces. Instead of entering the wait function at every edge, a decoder can process an entire sample region in its own loop.
 
-Upstream declarations:
+Related guides: [Python decoder development](/en/docs/decoders/python-decoder), [C decoder development](/en/docs/decoders/c-decoder), [C API v4](/en/docs/decoders/c-api), [C performance](/en/docs/decoders/c-performance).
+
+## Per-channel sample input
+
+The fork replaces the sample-interleaved input buffer with per-channel bitmaps, matching PXView's LogicSnapshot storage layout. DecoderStack can pass channel data blocks to the engine without reinterleaving them into a sample array.
+
+For example, consider eight samples from channels D0 and D1:
+
+```text
+Sample       0 1 2 3 4 5 6 7
+D0           0 1 0 1 0 1 0 1
+D1           1 1 1 1 1 1 1 1
+
+Upstream: sample-interleaved (1 byte per sample)
+             02 03 02 03 02 03 02 03
+
+Fork: per-channel bitmaps (earliest sample in low bit)
+inbuf[0] ──► AA
+inbuf[1] ──► FF
+```
+
+The fork also supports constant channels. If a channel remains high or low throughout the current data block, it can be represented by a null data pointer and a constant level instead of a real bitmap.
+
+### Host input interface
 
 ```c
-int srd_session_start(struct srd_session *sess);
-int srd_session_send(struct srd_session *sess,
-    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
-    const uint8_t *inbuf, uint64_t inbuflen, uint64_t unitsize);
-int srd_session_send_eof(struct srd_session *sess);
+/* Existing, started decoding session sess */
+const uint8_t d0[] = {0xAA};
+const uint8_t *channels[] = {d0, NULL};
+const uint8_t constants[] = {0, 1};
+
+srd_session_send(sess, 0, 8,
+                 channels, constants, 8, NULL);
 ```
 
-Current fork declarations:
+This call supplies eight samples from D0 and a constant high level from D1. The current PXView host uses half-open intervals [start, end) and passes end - start, the sample count, as the length. Keep the channel buffers valid until the call returns.
+
+Hardware SPLIT/CROSS packets and decoder input belong to different layers:
+
+```text
+SPLIT / CROSS packets
+          │
+          ▼
+     LogicSnapshot
+    Per-channel storage
+          │
+          ▼
+      DecoderStack
+          │ srd_session_send()
+          ▼
+    libsigrokdecode
+```
+
+For hardware-side layouts, see [libsigrok upstream compatibility and fork extensions](/en/docs/hardware/upstream-compatibility).
+
+## Batched annotation delivery
+
+The fork supports combining protocol annotations into batches at the session layer before delivering them to the host. Both Python and C decoders use this mechanism.
+
+```text
+Upstream
+
+Annotation 1 ──► Callback
+Annotation 2 ──► Callback
+Annotation 3 ──► Callback
+
+Fork
+
+Annotation 1 ──┐
+Annotation 2 ──┼──► Batch ──► Callback
+Annotation 3 ──┘
+```
+
+Each batch holds up to 1024 annotations. Annotation text is allocated in a session-level arena, and memory blocks can be reused after delivery. Full batches trigger callbacks, while remaining annotations are flushed when decoder threads finish and sessions are destroyed.
+
+This reduces callback frequency and repeated memory allocations during dense decoding. For 102400 annotations that fill every batch, the number of deliveries can drop from 102400 to 100.
+
+### Batch callback interface
 
 ```c
-int srd_session_start(struct srd_session *sess, char **error);
-int srd_session_send(struct srd_session *sess,
-    uint64_t abs_start_samplenum, uint64_t abs_end_samplenum,
-    const uint8_t **inbuf, const uint8_t *inbuf_const,
-    uint64_t inbuflen, char **error);
-int srd_session_end(struct srd_session *sess, char **error);
+static void on_batch(struct srd_ann_batch *batch, void *user)
+{
+    for (size_t i = 0; i < batch->n; ++i) {
+        const struct srd_ann_item *ann = &batch->items[i];
+        /* Use sample range, annotation class, and text */
+    }
+}
+
+/* Register before starting the session */
+srd_pd_output_callback_add_batch(sess, SRD_OUTPUT_ANN,
+                                 on_batch, NULL);
 ```
 
-The fork changes sample input, termination, and error reporting interfaces, and adds batch annotation APIs (srd_pd_output_callback_add_batch, srd_ann_batch_flush) and search path management. Adapt host code to the current implementation. Identical symbol names do not permit mixing binaries; public structures such as srd_decoder_inst also change.
+Each batched annotation includes its sample range, annotation class, text, numeric value, and originating decoder. Text is valid during the callback; hosts can copy it into their own result storage when persistence is needed.
 
-## Porting checklist
+PXView's DecoderStack already consumes annotations through this interface. Protocol authors continue using self.put or c_put without changing annotation generation.
 
-| Direction | Recommendation |
-| --- | --- |
-| Upstream Python PD → fork | Try loading, verify outputs and stacking, check OUTPUT_LOGIC |
-| Fork Python PD → upstream | Check new APIs, dependencies, and protocol objects |
-| Fork C PD → upstream | Rewrite as an upstream-supported Python PD or port the engine |
-| Upstream host application → fork | Adapt session APIs and data input, then rebuild |
-| Upstream library binary → PXView | Not a drop-in replacement |
+## Protocol stacking
 
-Use known protocol waveforms to verify annotation sample ranges, bit order, text, binary output, and stacked results, then test chunked input, termination, and restart. This matrix is based on source comparison, not exhaustive execution tests for every PD.
+The fork retains upstream's protocol stacking model and extends it to native C decoders. A lower decoder interprets bus traffic, while an upper decoder consumes structured protocol events instead of reading the original waveform again.
 
-## Source references
+```text
+SCL / SDA
+    │
+    ▼
+I2C Decoder ──► Address / Data / ACK
+                        │
+                        ▼
+                Sensor Decoder
+                        │
+                        ▼
+                Registers / Temperature
+```
 
-- [Fork](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) and [upstream baseline](https://github.com/PXLogic/libsigrokdecode/tree/71f4514): libsigrokdecode.h, decoder.c, module_sigrokdecode.c, type_decoder.c, instance.c, session.c, c_decoder_api.c.
-- [Decoder overview](/en/docs/decoders), [Python API](/en/docs/decoders/python-api), [libsigrok compatibility](/en/docs/hardware/upstream-compatibility).
+| Lower | Upper | Support |
+| --- | --- | --- |
+| Python | Python | Supported |
+| Python | C | Supported via event bridge |
+| C | C | Supported |
+| C | Python | Unsupported |
+
+Python lower decoders emit protocol events through OUTPUT_PYTHON. C lower decoders use c_proto to emit typed fields. Native C upper decoders receive events through decode_upper.
+
+To reuse an existing Python upper decoder, select a Python lower decoder. For native implementations, use C-to-C stacking. See [Protocol stacking](/en/docs/decoders/stacking) for complete examples.
+
+## Derived waveform output
+
+Besides annotations, binary data, and protocol events, native C decoders can output logic or analog data calculated from digital samples.
+
+| Output interface | Decoder example | Purpose |
+| --- | --- | --- |
+| `c_put_logic()` | PCA9571, TCA6408A | Reconstruct pin levels from GPIO expander register values |
+| `c_put_analog_timed()` | PWM waveform | Derive analog data from pulse widths and periods |
+| `c_put_analog_timed()` | TDM audio fast | Extract audio samples from digital audio frames |
+
+These results have corresponding sample positions and can express other signals carried by the original digital waveform. Derived analog data is calculated by a decoder rather than captured by an additional hardware analog channel.
+
+## Python decoder extensions
+
+### User decoder management
+
+The fork provides a dedicated user decoder search path and a rescan mechanism. Custom modules can be imported through the interface or copied into the user directory. On an ID or name conflict, the loader assigns a suffix to the later definition, allowing different versions to coexist.
+
+See [Python decoder development](/en/docs/decoders/python-decoder) for directories, installation, and reloading.
+
+### Free-threaded Python
+
+The fork supports builds with PEP 703 free-threaded Python. The engine adds explicit synchronization for shared decoder lists and instance data, and declares that its embedded sigrokdecode module does not require the GIL.
+
+Python decoders can execute in a GIL-free mode when built with the corresponding interpreter. Traditional Python builds remain subject to the GIL. Native C decoders do not depend on Python bytecode execution.
+
+## Upstream compatibility
+
+| Feature | Upstream libsigrokdecode | PXView fork |
+| --- | --- | --- |
+| Python PD API | 3 | 3 |
+| Native C PD API | — | 4 |
+| Python annotation, protocol, binary, and metadata outputs | Supported | Supported |
+| Python OUTPUT_LOGIC | Supported | Not implemented in the current put |
+| Python → Python stacking | Supported | Supported |
+| Python → C / C → C stacking | — | Supported |
+| Per-channel bitmap input | — | Supported |
+| Constant channels | — | Supported |
+| Packed C block access | — | Supported |
+| Batched annotations | — | Supported, up to 1024 per batch |
+| PEP 703 build adaptation | — | Supported |
+| User directory rescan and conflict handling | — | Supported |
+
+Ordinary upstream Python API 3 modules can be imported through the user decoder directory and continue using wait, register, and put. For Python modules using OUTPUT_LOGIC, such as PCA9571 and TCA6408A, corresponding native C implementations are available in the fork.
+
+### Host C API
+
+Applications using libsigrokdecode directly need to adapt to the fork's session interfaces:
+
+| Operation | Upstream | Fork |
+| --- | --- | --- |
+| Start | `srd_session_start(sess)` | `srd_session_start(sess, error)` |
+| Input | `srd_session_send(sess, start, end, buf, len, unitsize)` | `srd_session_send(sess, start, end, channels, constants, count, error)` |
+| End | `srd_session_send_eof(sess)` | `srd_session_end(sess, error)` |
+
+The fork's end interface dispatches termination callbacks for Python/C decoders and their upper decoders. Changes to the host API and public structures require applications to rebuild against the fork's headers.
+
+This article is based on [fork f92c34f](https://github.com/PXLogic/libsigrokdecode/tree/f92c34f) and [upstream baseline 71f4514](https://github.com/PXLogic/libsigrokdecode/tree/71f4514). Source entry points include instance.c, session.c, c_decoder_api.c, ann_batch.c, and decoder.c.
