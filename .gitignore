@@ -26,3 +26,7 @@ yarn-error.log*
 next-env.d.ts
 # temporary PDF migration dependencies
 /.migration-tools/
+
+# Local translation planning files
+/I18N_PROGRESS.md
+/PXView-Docs-i18n-PLAN.md
